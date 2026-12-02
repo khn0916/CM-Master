@@ -210,6 +210,89 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(moved.json["path"].startswith("현장공문/발주처/"))
         self.assertEqual(self.post("/api/group-folder",{"group_id":"letter-client","folder":"../outside"}).status_code,400)
 
+    def test_manual_rename_move_history_undo_without_ocr(self):
+        source, doc = self.new_pdf("scan001.pdf")
+        moved = self.post(f"/api/documents/{doc['id']}/approve", {
+            "group_id":"construction-inspection", "filename":"2026-12-02 검측 요청서", "revision":0})
+        self.assertEqual(moved.status_code,200,moved.json)
+        target=self.root/moved.json["path"]
+        self.assertEqual(target.name,"2026-12-02 검측 요청서.pdf")
+        self.assertFalse(source.exists())
+        state=self.client.get("/api/state").json
+        self.assertEqual(state["documents"][0]["title"],target.stem)
+        self.assertEqual(state["history"][0]["source"],"scan/scan001.pdf")
+        self.assertEqual(state["history"][0]["target"],moved.json["path"])
+        # The workflow needs no OCR or model and survives reopening the DB.
+        self.assertEqual(self.client.get(f"/api/documents/{doc['id']}").json["text"],"")
+        reopened=create_app(self.root).test_client().get("/api/state").json
+        self.assertEqual(reopened["documents"][0]["current_path"],moved.json["path"])
+        undo=self.post(f"/api/history/{state['history'][0]['id']}/undo")
+        self.assertEqual(undo.status_code,200,undo.json)
+        self.assertTrue(source.exists())
+        self.assertFalse(target.exists())
+        self.assertEqual(self.client.get(f"/api/documents/{doc['id']}").json["title"],"scan001")
+
+    def test_renamed_file_collision_preserves_both_files(self):
+        source, doc=self.new_pdf("scanner.pdf")
+        target_dir=self.root/"시공"/"상세도"
+        target_dir.mkdir(parents=True)
+        existing=target_dir/"상세도.pdf"
+        existing.write_bytes(b"previous file")
+        moved=self.post(f"/api/documents/{doc['id']}/approve",{
+            "group_id":"construction-details","filename":"상세도.pdf","revision":0})
+        self.assertEqual(moved.status_code,200,moved.json)
+        self.assertEqual(moved.json["filename"],"상세도_2.pdf")
+        self.assertTrue(moved.json["renamed_for_collision"])
+        self.assertEqual(existing.read_bytes(),b"previous file")
+        self.assertEqual(storage.digest(self.root/moved.json["path"]),doc["digest"])
+
+    def test_invalid_windows_filename_never_changes_source_or_history(self):
+        source, doc=self.new_pdf()
+        for name in ("", "../escape.pdf", "dir/escape.pdf", "a\\b.pdf", "CON.pdf", "LPT1.pdf",
+                     "bad:name.pdf", "name. ", ".pdf", " x.pdf", "a\n.pdf", "가"*100):
+            with self.subTest(name=name):
+                result=self.post(f"/api/documents/{doc['id']}/approve",{
+                    "group_id":"construction-details","filename":name,"revision":0})
+                self.assertEqual(result.status_code,400,result.json)
+                self.assertTrue(source.exists())
+        self.assertEqual(self.client.get("/api/state").json["history"],[])
+
+    def test_create_all_configured_folders_is_repeatable_and_preserves_files(self):
+        keep=self.root/"시공"/"검측서"/"기존.txt"
+        keep.parent.mkdir(parents=True)
+        keep.write_text("기존 자료")
+        plan=self.client.get("/api/folder-plan").json["folders"]
+        result=self.post("/api/folders/create")
+        self.assertEqual(result.status_code,200,result.json)
+        self.assertEqual(result.json["errors"],[])
+        self.assertGreater(len(result.json["created"]),4)
+        for row in plan:
+            self.assertTrue((self.root/row["folder"]).is_dir())
+        again=self.post("/api/folders/create")
+        self.assertEqual(again.json["created"],[])
+        self.assertEqual(keep.read_text(),"기존 자료")
+
+    def test_folder_creation_preflight_rejects_unsafe_configuration(self):
+        with storage.connection(self.root) as db,db:
+            db.execute("UPDATE management_groups SET folder='../escape' WHERE id='letter-client'")
+        result=self.post("/api/folders/create")
+        self.assertEqual(result.status_code,400,result.json)
+        self.assertFalse((self.root/"시공").exists())
+
+    def test_manual_pdf_preview_includes_pages_after_three(self):
+        path, doc=self.new_pdf()
+        pdf=fitz.open()
+        for i in range(5):
+            pdf.new_page().insert_text((40,80),f"Page {i+1}")
+        pdf.save(path)
+        pdf.close()
+        self.post("/api/scan")
+        self.assertEqual(self.client.get(f"/api/documents/{doc['id']}").json["pages"],5)
+        page=self.client.get(f"/api/documents/{doc['id']}/page/5")
+        self.assertEqual(page.status_code,200)
+        self.assertEqual(page.mimetype,"image/png")
+        self.assertEqual(self.client.get(f"/api/documents/{doc['id']}/page/6").status_code,400)
+
     def test_v1_upgrade_preserves_file_locations_and_history(self):
         # The release v1 schema is kept here to verify real database migration.
         old_root=Path(self.temp.name)/"old"

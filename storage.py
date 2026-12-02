@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 from grouping import GROUPS, default_group
@@ -178,7 +179,55 @@ def recover(root):
     return errors
 
 
-def transfer(root, document_id, code, revision, undo_id=None, group_id=None):
+def pdf_filename(value):
+    """Validate a single portable Windows filename before touching files."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("저장할 파일 이름을 입력하세요.")
+    if value != value.strip() or value.endswith("."):
+        raise ValueError("파일 이름 앞뒤 공백과 끝의 마침표를 제거하세요.")
+    if re.search(r'[<>:"/\\|?*\x00-\x1f\x7f]', value):
+        raise ValueError(r'파일 이름에 \/ : * ? " < > | 또는 제어문자를 사용할 수 없습니다.')
+    if not value.lower().endswith(".pdf"):
+        value += ".pdf"
+    stem = value[:-4]
+    if not stem.strip(" .") or stem.endswith((" ", ".")):
+        raise ValueError("PDF 확장자 앞에 올바른 파일 이름을 입력하세요.")
+    reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    reserved.update(prefix + number for prefix in ("COM", "LPT") for number in "123456789¹²³")
+    if stem.split(".")[0].rstrip(" .").upper() in reserved:
+        raise ValueError("Windows 예약 이름은 파일 이름으로 사용할 수 없습니다.")
+    if len(value.encode("utf-8")) > 240:
+        raise ValueError("파일 이름이 너무 깁니다. 한글 기준 약 78자 이내로 줄이세요.")
+    return value
+
+
+def folder_plan(root, db):
+    result = []
+    for row in db.execute("SELECT * FROM management_groups ORDER BY name"):
+        path = inside(root, row["folder"])
+        if path == root or path.is_relative_to((root / "scan").resolve()):
+            raise ValueError("분류 폴더는 작업 폴더 안의 scan 밖에 지정하세요.")
+        if path.exists() and not path.is_dir():
+            raise ValueError("분류 경로에 파일이 있습니다: " + row["folder"])
+        result.append(dict(id=row["id"], name=row["name"], folder=row["folder"], exists=path.is_dir()))
+    return result
+
+
+def create_classification_folders(root):
+    with LOCK, connection(root) as db:
+        plan = folder_plan(root, db)  # Validate all configured paths first.
+        created, errors = [], []
+        for row in plan:
+            try:
+                inside(root, row["folder"]).mkdir(parents=True, exist_ok=True)
+                if not row["exists"]:
+                    created.append(row["folder"])
+            except OSError:
+                errors.append("폴더를 만들지 못했습니다: " + row["folder"])
+        return dict(created=created, existing=sum(row["exists"] for row in plan), errors=errors)
+
+
+def transfer(root, document_id, code, revision, undo_id=None, group_id=None, filename=None):
     with LOCK, connection(root) as db:
         row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
         if row is None:
@@ -212,12 +261,14 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None):
                 raise ValueError("관리 묶음을 선택하세요.")
             if code and (category is None or category["group_id"] != group_id):
                 raise ValueError("세부분류와 관리 묶음이 맞지 않습니다.")
+            name = pdf_filename(filename) if filename is not None else source.name
             directory = inside(root, group["folder"])
             if directory == source.parent:
                 raise ValueError("이미 해당 폴더에 있습니다.")
             directory.mkdir(parents=True, exist_ok=True)
-            target = directory / source.name
+            target = directory / name
         target.parent.mkdir(parents=True, exist_ok=True)
+        requested_target = target
         suffix = 1
         while True:
             try:
@@ -227,7 +278,7 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None):
                 if prior:
                     raise ValueError("이전 위치에 파일이 생성돼 되돌리기를 중단했습니다.")
                 suffix += 1
-                target = target.with_name(source.stem + "_" + str(suffix) + source.suffix)
+                target = requested_target.with_name(requested_target.stem + "_" + str(suffix) + requested_target.suffix)
         try:
             with output, source.open("rb") as incoming:
                 for block in iter(lambda: incoming.read(1024 * 1024), b""):
@@ -239,8 +290,8 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None):
             target_relative = str(target.relative_to(root))
             with db:
                 db.execute("""UPDATE documents SET current_path=?, final_code=?, final_group=?, status=?, dataset='none',
-                              revision=revision+1 WHERE id=?""",
-                           (target_relative, code, group_id, prior["previous_status"] if prior else "approved", document_id))
+                              title=?,revision=revision+1 WHERE id=?""",
+                           (target_relative, code, group_id, prior["previous_status"] if prior else "approved", target.stem, document_id))
                 event = db.execute("""INSERT INTO history(document_id,action,source,target,previous_code,
                                       code,previous_status,created_at,previous_group,group_id) VALUES(?,?,?,?,?,?,?,?,?,?)""", (
                     document_id, "undo" if prior else "move", row["current_path"], target_relative,
@@ -256,4 +307,5 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None):
             warning = ""
         except (OSError, ValueError) as error:
             warning = "사본과 이력은 저장했습니다. 원본 정리 대기: " + str(error)
-        return {"path": target_relative, "warning": warning}
+        return {"path": target_relative, "filename": target.name,
+                "renamed_for_collision": target.name != requested_target.name, "warning": warning}

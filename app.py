@@ -149,7 +149,7 @@ def create_app(root, tesseract="", config_path=None):
             result = dict(row)
             try:
                 with fitz.open(storage.inside(g.root, row["current_path"])) as pdf:
-                    result["pages"] = min(3, len(pdf))
+                    result["pages"] = len(pdf)
             except Exception:
                 result["pages"] = 1
             return jsonify(result)
@@ -162,8 +162,8 @@ def create_app(root, tesseract="", config_path=None):
                 raise ValueError("문서를 찾을 수 없습니다.")
             path = storage.inside(g.root, row["current_path"])
             with fitz.open(path) as pdf:
-                if number < 1 or number > min(3, len(pdf)):
-                    raise ValueError("앞 3쪽 안에서 페이지를 선택하세요.")
+                if number < 1 or number > len(pdf):
+                    raise ValueError("PDF의 페이지 범위 안에서 선택하세요.")
                 pix = pdf[number - 1].get_pixmap(matrix=fitz.Matrix(1.35, 1.35))
                 return app.response_class(pix.tobytes("png"), mimetype="image/png",
                                           headers={"Cache-Control": "no-store"})
@@ -171,7 +171,7 @@ def create_app(root, tesseract="", config_path=None):
     @app.post("/api/documents/<int:document_id>/approve")
     def approve(document_id):
         data = request.get_json()
-        return jsonify(storage.transfer(g.root, document_id, data.get("code", ""), int(data["revision"]),group_id=data.get("group_id")))
+        return jsonify(storage.transfer(g.root, document_id, data.get("code", ""), int(data["revision"]),group_id=data.get("group_id"),filename=data.get("filename")))
 
     @app.post("/api/history/<int:event_id>/undo")
     def undo(event_id):
@@ -225,6 +225,15 @@ def create_app(root, tesseract="", config_path=None):
             db.execute("UPDATE management_groups SET folder=?,box=?,manager=? WHERE id=?",
                        (relative,box,manager,data["group_id"]))
         return jsonify(ok=True)
+
+    @app.get("/api/folder-plan")
+    def folder_plan():
+        with storage.connection(g.root) as db:
+            return jsonify(folders=storage.folder_plan(g.root, db))
+
+    @app.post("/api/folders/create")
+    def create_folders():
+        return jsonify(storage.create_classification_folders(g.root))
 
     @app.get("/api/folders")
     def folders():

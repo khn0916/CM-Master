@@ -1,0 +1,94 @@
+"""Optional real Chromium check. Requires Playwright and Chromium on the dev PC."""
+from pathlib import Path
+import sys
+import os
+import shutil
+import tempfile
+import threading
+
+import fitz
+from playwright.sync_api import sync_playwright
+from werkzeug.serving import make_server
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import create_app
+import storage
+
+
+def run():
+    with tempfile.TemporaryDirectory(prefix="cm-browser-") as folder:
+        root=Path(folder)/"현장문서"
+        app=create_app(root)
+        for number in range(1,4):
+            with fitz.open() as pdf:
+                for page in range(1,6):
+                    p=pdf.new_page()
+                    p.insert_text((50,80),f"검측 요청서 {number} - {page}쪽",fontname="korea",fontsize=20)
+                    p.insert_text((50,140),"시공 상태와 검사 결과를 확인합니다.",fontname="korea",fontsize=14)
+                pdf.save(root/"scan"/f"scan00{number}.pdf")
+        storage.discover(root)
+        server=make_server("127.0.0.1",0,app,threaded=True)
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as pw:
+                executable=os.environ.get("CM_CHROMIUM_PATH") or shutil.which("chromium") or shutil.which("google-chrome")
+                browser=pw.chromium.launch(executable_path=executable,headless=True,args=["--no-sandbox"])
+                page=browser.new_page(viewport={"width":1440,"height":1000})
+                errors=[]
+                page.on("pageerror",lambda error:errors.append(str(error)))
+                page.on("dialog",lambda dialog:dialog.accept())
+                page.goto(f"http://127.0.0.1:{server.server_port}")
+                page.locator("#final-group").wait_for()
+                assert page.locator("#final-group").input_value()=="", "Must begin with human choice"
+                original=page.locator(".review-top p").inner_text()
+                page.locator('nav a[data-tab="folders"]').click()
+                page.get_by_role("button",name="분류 폴더 모두 만들기").click()
+                page.wait_for_function("document.querySelector('#notice').textContent.includes('새 폴더')")
+                assert (root/"공문"/"시공사").is_dir()
+                assert (root/"시공"/"검측서").is_dir()
+                page.locator('nav a[data-tab="inbox"]').click()
+                page.locator("#final-group").select_option("construction-inspection")
+                page.get_by_role("button",name="다음: 파일 이름",exact=True).click()
+                page.locator("#filename").fill("2026-12-02 1층 검측서")
+                page.get_by_role("button",name="다음 쪽",exact=True).click()
+                page.wait_for_function("document.querySelector('.page-nav').textContent.includes('2 / 5쪽')")
+                assert page.locator("#filename").input_value()=="2026-12-02 1층 검측서", "Page navigation lost name"
+                page.locator("#pdf-zoom").select_option("150")
+                page.wait_for_function("document.querySelector('#pdf-image').complete && document.querySelector('#pdf-image').naturalWidth > 0")
+                left=page.locator(".pdf-view").bounding_box()
+                right=page.locator(".inspection").bounding_box()
+                assert left["x"]+left["width"]<=right["x"]+1, "Desktop must show PDF left and workflow right"
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Desktop overflow"
+                artifacts=Path(os.environ.get("CM_BROWSER_ARTIFACTS",tempfile.gettempdir()))
+                artifacts.mkdir(parents=True,exist_ok=True)
+                page.screenshot(path=str(artifacts/"CM-Master-수동분류-화면.png"),full_page=True)
+                page.set_viewport_size({"width":390,"height":844})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile overflow"
+                page.screenshot(path=str(artifacts/"CM-Master-모바일-화면.png"),full_page=True)
+                page.set_viewport_size({"width":1440,"height":1000})
+                page.get_by_role("button",name="다음: 이동 확인",exact=True).click()
+                page.locator(".move-summary").wait_for(state="visible")
+                assert "2026-12-02 1층 검측서.pdf" in page.locator(".move-summary").inner_text()
+                page.get_by_role("button",name="승인하고 이동 · 다음 문서",exact=True).click()
+                page.wait_for_function("document.querySelector('#pending-count').textContent === '2'")
+                assert (root/"시공"/"검측서"/"2026-12-02 1층 검측서.pdf").is_file()
+                assert not (root/original).exists()
+                assert page.locator(".review-top p").inner_text()!=original, "Must advance to next document"
+                page.reload()
+                page.locator("#final-group").wait_for()
+                assert page.locator("#pending-count").inner_text()=="2"
+                page.locator('nav a[data-tab="history"]').click()
+                page.get_by_role("button",name="이동 되돌리기",exact=True).click()
+                page.wait_for_function("document.querySelector('#pending-count').textContent === '3'")
+                assert (root/original).exists()
+                assert not errors,errors
+                browser.close()
+                print("PASS: folders, full PDF preview, manual choice, rename, preserved draft, desktop/mobile layout, move, next document, reload, history and undo")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__=="__main__":
+    run()
