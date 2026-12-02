@@ -95,6 +95,22 @@ def create_app(root, tesseract="", config_path=None):
     def scan():
         return jsonify(storage.discover(g.root))
 
+    @app.get("/api/inbox")
+    def inbox():
+        root = g.root / "input"
+        entries = []
+        if root.resolve().is_relative_to(g.root) and not root.is_symlink():
+            for folder, directories, files in os.walk(root):
+                parent = Path(folder)
+                directories[:] = [name for name in directories
+                                  if (parent / name).resolve() == parent / name]
+                entries.extend(dict(path=(parent / name).relative_to(g.root).as_posix(), folder=True)
+                               for name in directories if (parent / name).is_dir())
+                entries.extend(dict(path=(parent / name).relative_to(g.root).as_posix(), folder=False)
+                               for name in files if Path(name).suffix.lower() == ".pdf"
+                               and not (parent / name).is_symlink())
+        return jsonify(entries=entries)
+
     def read_document(root, document_id, ocr):
         try:
             with storage.connection(root) as db:

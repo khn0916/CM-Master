@@ -12,7 +12,6 @@ from werkzeug.serving import make_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import create_app
-import storage
 
 
 def run():
@@ -26,7 +25,9 @@ def run():
                     p.insert_text((50,80),f"검측 요청서 {number} - {page}쪽",fontname="korea",fontsize=20)
                     p.insert_text((50,140),"시공 상태와 검사 결과를 확인합니다.",fontname="korea",fontsize=14)
                 pdf.save(root/"input"/f"scan00{number}.pdf")
-        storage.discover(root)
+        nested = root/"input"/"현장 A"
+        nested.mkdir()
+        (root/"input"/"scan003.pdf").rename(nested/"scan003.pdf")
         server=make_server("127.0.0.1",0,app,threaded=True)
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
@@ -40,6 +41,16 @@ def run():
                 page.on("dialog",lambda dialog:dialog.accept())
                 page.goto(f"http://127.0.0.1:{server.server_port}")
                 page.locator("#final-group").wait_for()
+                page.locator('details[data-folder="input/현장 A"] summary').click()
+                assert page.locator('details[data-folder="input/현장 A"]').get_attribute("open") is None
+                empty = root/"input"/"빈 폴더"
+                empty.mkdir()
+                page.get_by_role("button",name="새로고침").click()
+                page.locator('details[data-folder="input/빈 폴더"]').wait_for()
+                assert page.locator('details[data-folder="input/현장 A"]').get_attribute("open") is None
+                page.locator('details[data-folder="input/현장 A"] summary').click()
+                page.get_by_role("button",name="scan003.pdf").click()
+                page.wait_for_function("document.querySelector('.review-top p')?.textContent.includes('scan003.pdf')")
                 assert page.locator("#final-group").input_value()=="", "Must begin with human choice"
                 original=page.locator(".review-top p").inner_text()
                 page.locator('nav a[data-tab="folders"]').click()
@@ -74,7 +85,7 @@ def run():
                 page.wait_for_function("document.querySelector('#pending-count').textContent === '2'")
                 assert (root/"output"/"시공"/"검측서"/"2026-12-02 1층 검측서.pdf").is_file()
                 assert not (root/original).exists()
-                assert page.locator(".review-top p").inner_text()!=original, "Must advance to next document"
+                page.wait_for_function("document.querySelector('.review-top p')?.textContent.includes('scan001.pdf')")
                 page.reload()
                 page.locator("#final-group").wait_for()
                 assert page.locator("#pending-count").inner_text()=="2"

@@ -2,7 +2,14 @@ const main = document.querySelector("#content");
 const token = document.querySelector('meta[name="csrf-token"]').content;
 let state, selectedId, selectedDoc, pageNumber = 1, folderPath = "", noticeTimer, refreshVersion = 0;
 const drafts = new Map();
+const openInputFolders = new Set(["input"]);
+let scannedInbox = false;
+let inboxOrder = [];
 let zoom = 100;
+const pathLabel = path => path.replaceAll("/", "\\");
+const normalizedPath = path => path.replaceAll("\\", "/");
+const fileName = path => normalizedPath(path).split("/").pop();
+const fileOrder = new Intl.Collator("ko", {numeric:true, sensitivity:"base"});
 function draftFor(doc) {
   if (!drafts.has(doc.id) || (doc.status === 'approved' && drafts.get(doc.id).revision !== doc.revision)) {
     drafts.set(doc.id, {revision:doc.revision, group:doc.final_group || "", code:doc.final_code || "",
@@ -34,8 +41,10 @@ function groupName(id) {
   return state.groups.find(r => r.id === id)?.name || "직접 확인 필요";
 }
 function groupOptions(id) {
-  return '<option value="">관리 묶음을 선택하세요</option>' + state.groups.map(r =>
-    '<option value="' + esc(r.id) + '"' + (r.id === id ? " selected" : "") + '>' + esc(r.name) + '</option>').join("");
+  return '<option value="">저장할 폴더를 선택하세요</option>' +
+    [...state.groups].sort((a,b) => fileOrder.compare(a.folder,b.folder)).map(r =>
+      '<option value="' + esc(r.id) + '"' + (r.id === id ? " selected" : "") + '>' +
+      esc(pathLabel(r.folder) + " · " + r.name) + '</option>').join("");
 }
 function detailOptions(groupId, code) {
   return '<option value="">세부분류 생략</option>' + state.catalog.filter(r => r.group_id === groupId).map(r =>
@@ -53,6 +62,11 @@ const empty = (title, content) => '<div class="empty"><h2>' + title + '</h2><p>'
 const header = (title, text, action = "") => '<div class="page-head"><div><h1>' + title + '</h1><p>' + text + '</p></div>' + action + '</div>';
 async function refresh() {
   const version = ++refreshVersion;
+  if (tab() === "inbox" && !scannedInbox) {
+    scannedInbox = true;
+    try { await api("/api/scan", {}); }
+    catch (error) { scannedInbox = false; toast(error.message, true); }
+  }
   const nextState = await api("/api/state");
   if (version !== refreshVersion) return;
   state = nextState;
@@ -71,15 +85,69 @@ async function refresh() {
   } else await folders();
 }
 async function inbox() {
-  const pending = state.documents.filter(d => d.status !== "approved");
+  const version = refreshVersion;
+  const {entries} = await api("/api/inbox");
+  if (version !== refreshVersion || tab() !== "inbox") return;
+  const children = new Map();
+  const byPath = new Map(state.documents.filter(d => d.status !== "approved")
+    .map(d => [normalizedPath(d.current_path), d]));
+  for (const entry of entries) {
+    const parent = entry.path.slice(0, entry.path.lastIndexOf("/"));
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(entry);
+  }
+  for (const list of children.values()) {
+    list.sort((a,b) => Number(b.folder) - Number(a.folder) || fileOrder.compare(a.path,b.path));
+  }
+  const pending = [];
+  function orderFiles(folder) {
+    for (const entry of children.get(folder) || []) {
+      if (entry.folder) orderFiles(entry.path);
+      else if (byPath.has(entry.path)) pending.push(byPath.get(entry.path));
+    }
+  }
+  orderFiles("input");
+  inboxOrder = pending.map(doc => doc.id);
   const selected = pending.find(d => d.id === selectedId) || pending[0];
+  if (selected?.id !== selectedId || (selected && !main.querySelector(".input-tree"))) {
+    pageNumber = 1;
+    const parts = selected ? normalizedPath(selected.current_path).split("/").slice(0, -1) : [];
+    parts.forEach((_, i) => openInputFolders.add(parts.slice(0, i + 1).join("/")));
+  }
   selectedId = selected?.id;
-  main.innerHTML = header("새 스캔 문서 확인","PDF 확인 → 분류 선택 → 이름 변경 → 승인하고 다음 문서",button("scan","수신 폴더 확인",true)) +
-    '<div class="counts"><div><span>승인 대기</span><strong>' + pending.length + '</strong></div><div><span>이동 완료</span><strong>' + state.documents.filter(d => d.status === "approved").length + '</strong></div></div>' +
-    (!pending.length ? empty("새 문서를 기다리고 있습니다","작업 폴더의 input 안에 PDF를 넣고 ‘수신 폴더 확인’을 누르세요.") :
-    '<div class="review-layout"><section class="inbox-list" aria-label="새 문서 목록">' + pending.map(d =>
-      '<button class="document ' + (d.id === selectedId ? "selected" : "") + '" data-action="select" data-id="' + d.id + '"><span class="status">' + statuses[d.status] + '</span><strong>' + esc(d.title) + '</strong><small>' + esc(d.current_path) + '</small></button>').join("") +
-      '</section><section class="panel review-card" id="review"></section></div>');
+  document.querySelector("#pending-count").textContent = pending.length;
+  function tree(folder) {
+    return '<details data-folder="' + esc(folder) + '"' + (openInputFolders.has(folder) ? " open" : "") +
+      '><summary title="' + esc(pathLabel(folder)) + '"><span class="folder-icon" aria-hidden="true"></span>' +
+      '<span class="tree-label">' + esc(fileName(folder)) + '</span></summary><div class="tree-children">' +
+      (children.get(folder) || []).map(entry => {
+        if (entry.folder) return tree(entry.path);
+        const doc = byPath.get(entry.path);
+        const active = !!doc && doc.id === selectedId;
+        return '<button class="tree-file' + (active ? ' selected' : '') + '" title="' +
+          esc(doc ? pathLabel(entry.path) : "중복 또는 아직 등록되지 않은 PDF") + '"' +
+          (doc ? ' data-action="select" data-id="' + doc.id + '" aria-pressed="' + active + '"' : ' disabled') +
+          '><span class="pdf-icon" aria-hidden="true">PDF</span><span class="tree-label">' +
+          esc(fileName(entry.path)) + '</span></button>';
+      }).join("") + '</div></details>';
+  }
+  main.innerHTML = '<section class="explorer"><div class="explorer-toolbar">' +
+    '<h1>새 스캔 문서</h1><div class="address-bar">' +
+    esc(pathLabel(normalizedPath(state.workspace) + "/input")) + '</div>' +
+    button("scan", "↻ 새로고침") + '</div><div class="explorer-body">' +
+    '<aside class="input-tree" aria-label="입력 폴더"><div class="pane-title">폴더 및 PDF</div>' +
+    '<div class="tree-scroll">' + tree("input") + '</div><div class="tree-status">' +
+    entries.filter(entry => !entry.folder).length + '개 PDF</div></aside>' +
+    '<section class="review-card" id="review">' + (!selected ?
+      empty("미리 볼 PDF가 없습니다", "input 폴더에 PDF를 넣고 새로고침을 누르세요.") : '') +
+    '</section></div></section>';
+  main.querySelectorAll(".input-tree details").forEach(node => {
+    node.addEventListener("toggle", () => {
+      if (!node.isConnected) return;
+      if (node.open) openInputFolders.add(node.dataset.folder);
+      else openInputFolders.delete(node.dataset.folder);
+    });
+  });
   if (selected) await review();
 }
 function info(row) {
@@ -109,11 +177,12 @@ async function review() {
     '<ol class="workflow-steps" aria-label="처리 단계">' + ['분류 선택','이름 변경','확인·이동'].map((label,i) => '<li class="' + (step === i+1 ? 'current' : step > i+1 ? 'done' : '') + '"' + (step === i+1 ? ' aria-current="step"' : '') + '><span>' + (i+1) + '</span>' + label + '</li>').join('') + '</ol>' +
     (approved ? '<div class="info">저장 위치<br>' + esc(d.current_path) + '</div><p>관리 묶음: ' + esc(groupName(d.final_group)) + '</p><p class="muted">수정하려면 이동 기록에서 되돌린 뒤 다시 처리하세요.</p><a class="button" href="#history">이동 기록 열기</a>' :
     '<div class="workflow-stage"' + (step !== 1 ? ' hidden' : '') + '><h3>1. 어디에 보관할까요?</h3>' +
-    field('관리 묶음','<select id="final-group">' + groupOptions(draft.group) + '</select>') +
+    field('저장 폴더','<select id="final-group">' + groupOptions(draft.group) + '</select>') +
     '<details><summary>기존 분류번호 참고 (선택)</summary>' + field('세부분류','<select id="final-code">' + detailOptions(draft.group,draft.code) + '</select>') + '<p id="legacy-info" class="muted"></p></details>' +
     '<div id="classification-info">' + info(row) + '</div>' + button('workflow-name','다음: 파일 이름',true) + '</div>' +
     '<div class="workflow-stage"' + (step !== 2 ? ' hidden' : '') + '><h3>2. 저장할 이름을 정하세요</h3><p class="muted">원래 이름: ' + esc(d.current_path.replaceAll("\\","/").split('/').pop()) + '</p>' +
     field('파일 이름','<input id="filename" value="' + esc(draft.filename) + '" autocomplete="off" spellcheck="false">') +
+    button('original-name','원래 이름 사용') +
     '<p class="muted">.pdf는 자동으로 붙습니다. 같은 이름이 있으면 번호를 붙여 보존합니다.</p><div class="actions">' + button('workflow-classify','이전: 분류') + button('workflow-confirm','다음: 이동 확인',true) + '</div></div>' +
     '<div class="workflow-stage"' + (step !== 3 ? ' hidden' : '') + '><h3>3. 이름과 폴더를 확인하세요</h3><p>선택한 분류: <strong>' + esc(groupName(draft.group)) + '</strong></p><dl class="move-summary"><dt>이전 파일</dt><dd>' + esc(d.current_path) + '</dd><dt>저장할 파일</dt><dd>' + esc((row?.folder || '') + '/' + filename) + '</dd></dl><p class="muted">승인하면 이름 변경·폴더 이동·이력 저장을 함께 처리하고 다음 문서를 엽니다.</p><div class="actions">' + button('workflow-name','이전: 이름 수정') + '</div><div class="approval">' + button('approve','승인하고 이동 · 다음 문서',true,d.status === 'reading' ? 'disabled' : '') + '</div></div>' +
     '<details class="future-tools"><summary>문자 읽기·추천 참고 (선택)</summary><p class="muted">문자 읽기 없이 직접 분류할 수 있습니다. 단어 점수 기반 자동 분류는 후속 단계입니다.</p>' + button('read',d.text ? '문자 다시 읽기' : '앞 3쪽 문자 읽기',false,d.status === 'reading' ? 'disabled' : '') + '<p class="muted">' + esc(d.reason || '추천은 참고용입니다.') + '</p><p>' + esc(groupName(d.suggestion_group)) + '</p>' +
@@ -207,7 +276,25 @@ main.addEventListener("click", async e => {
         const r = await api("/api/scan",{});
         toast("새 문서 " + r.added + "건을 확인했습니다. 중복 내용 " + r.duplicates + "건은 건너뛰었습니다."); break;
       }
-      case "select": selectedId = Number(control.dataset.id); pageNumber = 1; break;
+      case "select":
+        ++refreshVersion;
+        selectedId = Number(control.dataset.id);
+        pageNumber = 1;
+        document.querySelector("#review").textContent = "PDF를 불러오는 중…";
+        main.querySelectorAll(".tree-file[data-id]").forEach(file => {
+          const active = file === control;
+          file.classList.toggle("selected", active);
+          file.setAttribute("aria-pressed", active);
+        });
+        await review();
+        return;
+      case "original-name": {
+        const name = document.querySelector("#filename");
+        name.value = draftFor(selectedDoc).filename = fileName(selectedDoc.current_path);
+        name.focus();
+        name.select();
+        return;
+      }
       case "read": await api("/api/documents/" + selectedId + "/read",{}); toast("문자 읽기를 시작했습니다."); break;
       case "workflow-classify": draftFor(selectedDoc).step=1; await review(); return;
       case "workflow-name": {
@@ -222,12 +309,21 @@ main.addEventListener("click", async e => {
       }
       case "approve": {
         const draft=draftFor(selectedDoc);
+        const approvedId = selectedDoc.id;
         if (!draft.group || draft.step !== 3) throw new Error('분류와 이름을 먼저 확인하세요.');
-        const r=await api('/api/documents/' + selectedId + '/approve',{
+        const r=await api('/api/documents/' + approvedId + '/approve',{
           code:draft.code,group_id:draft.group,filename:draft.filename,revision:selectedDoc.revision});
-        drafts.delete(selectedId);
+        drafts.delete(approvedId);
         toast(r.warning || '저장 완료: ' + r.path + (r.renamed_for_collision ? ' (중복 이름에 번호를 붙였습니다.)' : ''));
-        selectedId=null; pageNumber=1;
+        if (selectedId !== approvedId) break;
+        const next = inboxOrder.indexOf(approvedId) + 1;
+        selectedId = inboxOrder[next] ?? null;
+        pageNumber = 1;
+        const nextDoc = state.documents.find(doc => doc.id === selectedId);
+        if (nextDoc) {
+          const parts = normalizedPath(nextDoc.current_path).split("/").slice(0, -1);
+          parts.forEach((_, i) => openInputFolders.add(parts.slice(0, i + 1).join("/")));
+        }
         if (tab().startsWith('document/')) {location.hash='inbox';return;}
         break;
       }
@@ -265,6 +361,7 @@ main.addEventListener("submit", async e => {
     if (form.id === "folder-form") await api("/api/group-folder",values);
     if (form.id === "workspace-form") {
       await api("/api/workspace",values); selectedId = null; pageNumber = 1; folderPath = "";
+      scannedInbox = false;
     }
     toast("저장했습니다."); await refresh();
   } catch (error) {toast(error.message,true);}
