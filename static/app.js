@@ -5,6 +5,7 @@ const drafts = new Map();
 const openInputFolders = new Set(["input"]);
 let scannedInbox = false;
 let inboxOrder = [];
+let inputTreeWidth;
 let zoom = 100;
 const pathLabel = path => path.replaceAll("/", "\\");
 const normalizedPath = path => path.replaceAll("\\", "/");
@@ -132,13 +133,15 @@ async function inbox() {
       }).join("") + '</div></details>';
   }
   main.innerHTML = '<section class="explorer" aria-label="새 스캔 문서"><div class="explorer-body">' +
-    '<aside class="input-tree" aria-label="입력 폴더"><div class="pane-title">폴더 및 PDF' +
+    '<aside id="input-tree" class="input-tree" aria-label="입력 폴더"><div class="pane-title">폴더 및 PDF' +
     '<button type="button" class="refresh-icon" data-action="scan" aria-label="새로고침" title="새로고침">↻</button></div>' +
     '<div class="tree-scroll">' + tree("input") + '</div><div class="tree-status">' +
     entries.filter(entry => !entry.folder).length + '개 PDF</div></aside>' +
+    '<div class="tree-divider" role="separator" aria-label="폴더 목록 너비" aria-orientation="vertical" aria-controls="input-tree" tabindex="0"></div>' +
     '<section class="review-card" id="review">' + (!selected ?
       empty("미리 볼 PDF가 없습니다", "input 폴더에 PDF를 넣고 새로고침을 누르세요.") : '') +
     '</section></div></section>';
+  setupTreeDivider();
   main.querySelectorAll(".input-tree details").forEach(node => {
     node.addEventListener("toggle", () => {
       if (!node.isConnected) return;
@@ -147,6 +150,54 @@ async function inbox() {
     });
   });
   if (selected) await review();
+}
+
+function setupTreeDivider() {
+  const layout = main.querySelector(".explorer-body");
+  const tree = layout.querySelector(".input-tree");
+  const divider = layout.querySelector(".tree-divider");
+  const minWidth = 15, maxWidth = 40;
+  let drag;
+
+  function currentWidth() {
+    return tree.offsetWidth / layout.clientWidth * 100;
+  }
+  function describeWidth(width) {
+    divider.setAttribute("aria-valuenow", String(Math.round(width)));
+    divider.setAttribute("aria-valuetext", Math.round(width) + "%");
+  }
+  function resize(width) {
+    inputTreeWidth = Math.max(minWidth, Math.min(maxWidth, width));
+    layout.style.setProperty("--input-tree-width", inputTreeWidth + "%");
+    describeWidth(inputTreeWidth);
+  }
+
+  divider.setAttribute("aria-valuemin", String(minWidth));
+  divider.setAttribute("aria-valuemax", String(maxWidth));
+  if (inputTreeWidth !== undefined) resize(inputTreeWidth);
+  else describeWidth(Math.min(maxWidth, currentWidth()));
+  divider.addEventListener("focus", () => describeWidth(currentWidth()));
+  divider.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    divider.focus({preventScroll:true});
+    drag = {id:event.pointerId, x:event.clientX, width:currentWidth()};
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add("dragging");
+  });
+  divider.addEventListener("pointermove", event => {
+    if (drag?.id !== event.pointerId) return;
+    resize(drag.width + (event.clientX - drag.x) / layout.clientWidth * 100);
+  });
+  divider.addEventListener("lostpointercapture", () => {
+    drag = undefined;
+    divider.classList.remove("dragging");
+  });
+  divider.addEventListener("keydown", event => {
+    const direction = {"ArrowLeft":-2, "ArrowRight":2}[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    resize(currentWidth() + direction);
+  });
 }
 function info(row) {
   return field("이동할 폴더",'<div class="path">' + esc(row?.folder || "분류 선택 후 표시됩니다.") + '</div>') +

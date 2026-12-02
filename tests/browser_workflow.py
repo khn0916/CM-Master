@@ -41,12 +41,29 @@ def run():
                 page.on("dialog",lambda dialog:dialog.accept())
                 page.goto(f"http://127.0.0.1:{server.server_port}")
                 page.locator("#final-group").wait_for()
+                page.set_viewport_size({"width":1153,"height":893})
+                divider = page.get_by_role("separator", name="폴더 목록 너비")
+                tree = page.locator("#input-tree")
+                original_width = tree.bounding_box()["width"]
+                grip = divider.bounding_box()
+                x, y = grip["x"] + grip["width"] / 2, grip["y"] + 60
+                page.mouse.move(x, y)
+                assert divider.evaluate("(el) => getComputedStyle(el).cursor") == "col-resize"
+                page.mouse.down()
+                page.mouse.move(x + 110, y, steps=5)
+                page.mouse.up()
+                wider = tree.bounding_box()["width"]
+                assert wider > original_width + 100
+                divider.press("ArrowLeft")
+                adjusted_width = tree.bounding_box()["width"]
+                assert adjusted_width < wider
                 page.locator('details[data-folder="input/현장 A"] summary').click()
                 assert page.locator('details[data-folder="input/현장 A"]').get_attribute("open") is None
                 empty = root/"input"/"빈 폴더"
                 empty.mkdir()
                 page.get_by_role("button",name="새로고침").click()
                 page.locator('details[data-folder="input/빈 폴더"]').wait_for()
+                assert tree.bounding_box()["width"] == adjusted_width
                 assert page.locator('details[data-folder="input/현장 A"]').get_attribute("open") is None
                 page.locator('details[data-folder="input/현장 A"] summary').click()
                 page.get_by_role("button",name="scan003.pdf").click()
@@ -79,6 +96,7 @@ def run():
                 artifacts.mkdir(parents=True,exist_ok=True)
                 page.screenshot(path=str(artifacts/"CM-Master-수동분류-화면.png"),full_page=True)
                 page.set_viewport_size({"width":390,"height":844})
+                assert divider.is_hidden()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile overflow"
                 page.screenshot(path=str(artifacts/"CM-Master-모바일-화면.png"),full_page=True)
                 page.set_viewport_size({"width":1440,"height":1000})
