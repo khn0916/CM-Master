@@ -70,7 +70,7 @@ header nav a.active { background: #e3effb; color: #143d60; font-weight: 750; }
 .pdf-view .page-nav { margin: 9px 0 0; }
 #pdf-error { margin: 0; }
 #pdf-error:not(:empty) { padding-top: 8px; }
-.workflow-stage + .workflow-stage { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.workflow-stage + .workflow-stage { margin-top: 22px; padding-top: 18px; border-top: 2px solid #828282; }
 .workflow-stage h3 { margin: 0 0 12px; }
 .workflow-stage button + p { margin-top: 10px; }
 #destination-preview { margin-bottom: 0; }
