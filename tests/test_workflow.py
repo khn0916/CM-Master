@@ -31,7 +31,7 @@ class WorkflowTests(unittest.TestCase):
         return self.client.post(url, json=data or {}, headers=self.headers)
 
     def new_pdf(self, filename="검토.pdf", text="착수신고서 검토 요청"):
-        path = self.root / "scan" / filename
+        path = self.root / "input" / filename
         document = fitz.open()
         page = document.new_page()
         page.insert_text((40, 80), text, fontname="korea")
@@ -100,7 +100,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.post("/api/folder", {"code":"A-1-1","folder":"../outside"}).status_code, 400)
         self.assertEqual(self.client.get("/api/folders?path=.cm-master").status_code, 400)
         self.assertEqual(self.client.get("/api/folders?path=../").status_code, 400)
-        self.assertEqual(self.post("/api/folder", {"code":"A-1-1","folder":"scan/inside"}).status_code, 400)
+        self.assertEqual(self.post("/api/folder", {"code":"A-1-1","folder":"input/inside"}).status_code, 400)
 
     def test_csrf_and_local_host_validation(self):
         self.assertEqual(self.client.post("/api/scan", json={}).status_code, 403)
@@ -164,7 +164,7 @@ class WorkflowTests(unittest.TestCase):
         response = self.post(f"/api/documents/{doc['id']}/approve",
                              {"code":"","group_id":"construction-inspection","revision":0})
         self.assertEqual(response.status_code,200,response.json)
-        self.assertTrue(response.json["path"].startswith("시공/검측서/"))
+        self.assertTrue(response.json["path"].startswith("output/시공/검측서/"))
         row = self.client.get(f"/api/documents/{doc['id']}").json
         self.assertEqual(row["final_group"],"construction-inspection")
         self.assertEqual(row["final_code"],"")
@@ -199,15 +199,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(group,"")
 
     def test_group_folder_changes_next_approval_and_is_preserved_on_restart(self):
-        response=self.post("/api/group-folder",{"group_id":"letter-client","folder":"현장공문/발주처","box":"10","manager":"담당"})
+        response=self.post("/api/group-folder",{"group_id":"letter-client","folder":"output/현장공문/발주처","box":"10","manager":"담당"})
         self.assertEqual(response.status_code,200)
         storage.initialize(self.root,Path(__file__).resolve().parents[1]/"reference"/"catalog.csv")
         group=next(g for g in self.client.get("/api/state").json["groups"] if g["id"]=="letter-client")
-        self.assertEqual(group["folder"],"현장공문/발주처")
+        self.assertEqual(group["folder"],"output/현장공문/발주처")
         _, doc=self.new_pdf()
         moved=self.post(f"/api/documents/{doc['id']}/approve",{"group_id":"letter-client","revision":0})
         self.assertEqual(moved.status_code,200,moved.json)
-        self.assertTrue(moved.json["path"].startswith("현장공문/발주처/"))
+        self.assertTrue(moved.json["path"].startswith("output/현장공문/발주처/"))
         self.assertEqual(self.post("/api/group-folder",{"group_id":"letter-client","folder":"../outside"}).status_code,400)
 
     def test_manual_rename_move_history_undo_without_ocr(self):
@@ -220,7 +220,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(source.exists())
         state=self.client.get("/api/state").json
         self.assertEqual(state["documents"][0]["title"],target.stem)
-        self.assertEqual(state["history"][0]["source"],"scan/scan001.pdf")
+        self.assertEqual(state["history"][0]["source"],"input/scan001.pdf")
         self.assertEqual(state["history"][0]["target"],moved.json["path"])
         # The workflow needs no OCR or model and survives reopening the DB.
         self.assertEqual(self.client.get(f"/api/documents/{doc['id']}").json["text"],"")
@@ -234,7 +234,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_renamed_file_collision_preserves_both_files(self):
         source, doc=self.new_pdf("scanner.pdf")
-        target_dir=self.root/"시공"/"상세도"
+        target_dir=self.root/"output"/"시공"/"상세도"
         target_dir.mkdir(parents=True)
         existing=target_dir/"상세도.pdf"
         existing.write_bytes(b"previous file")
@@ -258,7 +258,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/state").json["history"],[])
 
     def test_create_all_configured_folders_is_repeatable_and_preserves_files(self):
-        keep=self.root/"시공"/"검측서"/"기존.txt"
+        keep=self.root/"output"/"시공"/"검측서"/"기존.txt"
         keep.parent.mkdir(parents=True)
         keep.write_text("기존 자료")
         plan=self.client.get("/api/folder-plan").json["folders"]
@@ -277,7 +277,7 @@ class WorkflowTests(unittest.TestCase):
             db.execute("UPDATE management_groups SET folder='../escape' WHERE id='letter-client'")
         result=self.post("/api/folders/create")
         self.assertEqual(result.status_code,400,result.json)
-        self.assertFalse((self.root/"시공").exists())
+        self.assertFalse((self.root/"output"/"시공").exists())
 
     def test_manual_pdf_preview_includes_pages_after_three(self):
         path, doc=self.new_pdf()
@@ -292,6 +292,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(page.status_code,200)
         self.assertEqual(page.mimetype,"image/png")
         self.assertEqual(self.client.get(f"/api/documents/{doc['id']}/page/6").status_code,400)
+
+    def test_input_output_layout_excludes_code_and_blocks_other_destinations(self):
+        source, doc=self.new_pdf("입력.pdf")
+        ignored=self.root/"소스옆.pdf"
+        ignored.write_bytes(source.read_bytes())
+        self.assertEqual(self.post("/api/scan").json["added"],0)
+        for folder in ("static/results","input/sorted","output/../static","."):
+            response=self.post("/api/group-folder",{"group_id":"letter-client","folder":folder})
+            self.assertEqual(response.status_code,400,response.json)
+        self.assertEqual(self.post("/api/folders/create").status_code,200)
+        for group in self.client.get("/api/state").json["groups"]:
+            self.assertTrue(group["folder"].startswith("output/"))
+        self.assertTrue((self.root/"output"/"공문"/"발주처").is_dir())
+        self.assertTrue(source.exists())
+
+    def test_v2_layout_upgrade_preserves_existing_document_and_backup(self):
+        source, doc=self.new_pdf("기존.pdf")
+        old=self.root/"scan"/"기존.pdf"
+        old.parent.mkdir()
+        source.rename(old)
+        with storage.connection(self.root) as db,db:
+            db.execute("UPDATE documents SET original_path='scan/기존.pdf',current_path='scan/기존.pdf' WHERE id=?",(doc["id"],))
+            db.execute("UPDATE management_groups SET folder='현장공문/발주처' WHERE id='letter-client'")
+            db.execute("PRAGMA user_version=2")
+        storage.initialize(self.root,Path(__file__).resolve().parents[1]/"reference"/"catalog.csv")
+        with storage.connection(self.root) as db:
+            self.assertEqual(db.execute("SELECT current_path FROM documents WHERE id=?",(doc["id"],)).fetchone()[0],"scan/기존.pdf")
+            self.assertEqual(db.execute("SELECT folder FROM management_groups WHERE id='letter-client'").fetchone()[0],"output/현장공문/발주처")
+        self.assertTrue(old.exists())
+        backup=self.root/".cm-master"/"before-input-output.sqlite3"
+        with sqlite3.connect(backup) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],2)
 
     def test_v1_upgrade_preserves_file_locations_and_history(self):
         # The release v1 schema is kept here to verify real database migration.
@@ -323,7 +355,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(doc["current_path"],"old/inspection/a.pdf")
             self.assertEqual(doc["final_group"],"construction-inspection")
             self.assertEqual(event["group_id"],"construction-inspection")
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],3)
         self.assertTrue((old_root/".cm-master"/"before-grouping.sqlite3").exists())
 
 

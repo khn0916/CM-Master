@@ -46,14 +46,27 @@ def connection(root):
         db.close()
 
 
+def output_path(root, relative):
+    """Only classification folders under output may receive documents."""
+    if Path(relative).is_absolute():
+        raise ValueError("output 안의 상대 경로를 입력하세요.")
+    path = inside(root, relative)
+    output = inside(root, "output")
+    if path == output or not path.is_relative_to(output):
+        raise ValueError("분류 저장 위치는 output 폴더 안에 지정하세요.")
+    return path
+
+
 def initialize(root, catalog_path, reset_reads=False):
     root = Path(root).expanduser().resolve()
     (root / ".cm-master").mkdir(parents=True, exist_ok=True)
-    (root / "scan").mkdir(exist_ok=True)
+    inside(root, "input").mkdir(exist_ok=True)
+    inside(root, "output").mkdir(exist_ok=True)
     with connection(root) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        if db.execute("PRAGMA user_version").fetchone()[0] == 1:
-            backup_path = root / ".cm-master" / "before-grouping.sqlite3"
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version in (1, 2):
+            backup_path = root / ".cm-master" / ("before-grouping.sqlite3" if version == 1 else "before-input-output.sqlite3")
             if not backup_path.exists():
                 with sqlite3.connect(backup_path) as backup_db:
                     db.backup(backup_db)
@@ -86,7 +99,7 @@ def initialize(root, catalog_path, reset_reads=False):
             with open(catalog_path, encoding="utf-8-sig") as handle:
                 for row in csv.DictReader(handle):
                     code = row["문서코드"]
-                    db.execute("INSERT INTO catalog VALUES(?,?,?,?,?,?,?)", (
+                    db.execute("INSERT INTO catalog(code,name,major,middle,box,manager,folder) VALUES(?,?,?,?,?,?,?)", (
                         code, row["문서명"], row["대분류"], row["중분류"], row["보관BOX"], row["관리자"],
                         "분류문서/" + code.split("-")[0] + "/" + code + " " + row["문서명"]))
         additions = {
@@ -112,7 +125,15 @@ def initialize(root, catalog_path, reset_reads=False):
                 db.execute("UPDATE documents SET " + column + "=COALESCE((SELECT group_id FROM catalog WHERE code=documents." + legacy_column + "),'')")
             for column, legacy_column in (("previous_group","previous_code"), ("group_id","code")):
                 db.execute("UPDATE history SET " + column + "=COALESCE((SELECT group_id FROM catalog WHERE code=history." + legacy_column + "),'')")
-        db.execute("PRAGMA user_version=2")
+        if version < 3:
+            # Change future destinations only; existing document/history paths stay intact.
+            for table, key in (("catalog", "code"), ("management_groups", "id")):
+                for row in db.execute("SELECT " + key + ",folder FROM " + table).fetchall():
+                    old = row["folder"].replace("\\", "/")
+                    relative = old if old.startswith("output/") else "output/" + old
+                    output_path(root, relative)
+                    db.execute("UPDATE " + table + " SET folder=? WHERE " + key + "=?", (relative, row[key]))
+        db.execute("PRAGMA user_version=3")
         if reset_reads:
             db.execute("UPDATE documents SET status='pending', error='이전 판독이 중단되었습니다. 다시 읽기를 누르세요.' WHERE status='reading'")
         db.commit()
@@ -126,7 +147,7 @@ def catalog(db):
 def discover(root):
     added, duplicates = 0, 0
     with LOCK, connection(root) as db:
-        for path in sorted((Path(root) / "scan").rglob("*")):
+        for path in sorted((Path(root) / "input").rglob("*")):
             if path.suffix.lower() != ".pdf" or not path.is_file():
                 continue
             relative = str(path.relative_to(root))
@@ -204,9 +225,7 @@ def pdf_filename(value):
 def folder_plan(root, db):
     result = []
     for row in db.execute("SELECT * FROM management_groups ORDER BY name"):
-        path = inside(root, row["folder"])
-        if path == root or path.is_relative_to((root / "scan").resolve()):
-            raise ValueError("분류 폴더는 작업 폴더 안의 scan 밖에 지정하세요.")
+        path = output_path(root, row["folder"])
         if path.exists() and not path.is_dir():
             raise ValueError("분류 경로에 파일이 있습니다: " + row["folder"])
         result.append(dict(id=row["id"], name=row["name"], folder=row["folder"], exists=path.is_dir()))
@@ -219,7 +238,7 @@ def create_classification_folders(root):
         created, errors = [], []
         for row in plan:
             try:
-                inside(root, row["folder"]).mkdir(parents=True, exist_ok=True)
+                output_path(root, row["folder"]).mkdir(parents=True, exist_ok=True)
                 if not row["exists"]:
                     created.append(row["folder"])
             except OSError:
@@ -262,7 +281,7 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None, fil
             if code and (category is None or category["group_id"] != group_id):
                 raise ValueError("세부분류와 관리 묶음이 맞지 않습니다.")
             name = pdf_filename(filename) if filename is not None else source.name
-            directory = inside(root, group["folder"])
+            directory = output_path(root, group["folder"])
             if directory == source.parent:
                 raise ValueError("이미 해당 폴더에 있습니다.")
             directory.mkdir(parents=True, exist_ok=True)

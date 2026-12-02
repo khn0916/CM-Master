@@ -10,3 +10,6 @@ scan/
 .cm-master/
 *.pdf
 *.joblib
+
+input/
+output/

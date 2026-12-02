@@ -192,9 +192,7 @@ def create_app(root, tesseract="", config_path=None):
         relative = data.get("folder", "").strip()
         if not relative or Path(relative).is_absolute():
             raise ValueError("작업 폴더 안의 상대 경로를 입력하세요.")
-        path = storage.inside(g.root, relative)
-        if path == g.root or path.is_relative_to((g.root / "scan").resolve()):
-            raise ValueError("분류 폴더는 수신 폴더 scan 밖에 지정하세요.")
+        path = storage.output_path(g.root, relative)
         with storage.LOCK, storage.connection(g.root) as db, db:
             if not db.execute("SELECT 1 FROM catalog WHERE code=?", (data.get("code"),)).fetchone():
                 raise ValueError("분류코드를 선택하세요.")
@@ -212,9 +210,7 @@ def create_app(root, tesseract="", config_path=None):
         relative=str(data.get("folder","")).strip()
         if not relative or Path(relative).is_absolute():
             raise ValueError("작업 폴더 안의 상대 경로를 입력하세요.")
-        path=storage.inside(g.root,relative)
-        if path==g.root or path.is_relative_to((g.root/"scan").resolve()):
-            raise ValueError("수신 폴더 밖에 저장 위치를 지정하세요.")
+        path=storage.output_path(g.root,relative)
         box,manager=str(data.get("box","")).strip(),str(data.get("manager","")).strip()
         if len(box)>120 or len(manager)>120:
             raise ValueError("BOX·관리자는 120자 이내로 입력하세요.")
@@ -288,14 +284,19 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("포트는 1부터 65535 사이로 지정하세요.")
-    config_path = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CM-Master-Web" / "settings.json"
+    root = args.work_dir or str(BASE)
+    # Keep runtime settings alongside this project instead of another project's saved path.
+    config_path = Path(root).expanduser().resolve() / ".cm-master" / "server-settings.json"
     config = json.loads(config_path.read_text()) if config_path.exists() else {}
-    root = args.work_dir or config.get("workspace") or str(Path.home() / "Documents" / "CM-Master-작업폴더")
     app = create_app(root, config.get("tesseract", ""), config_path)
+    folders = storage.create_classification_folders(app.config["WORKSPACE"])
+    if folders["errors"]:
+        print("\n".join(folders["errors"]), flush=True)
     address = "http://127.0.0.1:" + str(args.port)
     print("CM Master 웹 서버", flush=True)
     print("접속 주소: " + address, flush=True)
     print("작업 폴더: " + str(app.config["WORKSPACE"]), flush=True)
+    print("입력: input / 분류 결과: output", flush=True)
     print("종료: 이 터미널에서 Ctrl+C", flush=True)
     if args.open_browser and not args.no_browser:
         timer = threading.Timer(1.5, lambda: webbrowser.open(address))

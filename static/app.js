@@ -76,7 +76,7 @@ async function inbox() {
   selectedId = selected?.id;
   main.innerHTML = header("새 스캔 문서 확인","PDF 확인 → 분류 선택 → 이름 변경 → 승인하고 다음 문서",button("scan","수신 폴더 확인",true)) +
     '<div class="counts"><div><span>승인 대기</span><strong>' + pending.length + '</strong></div><div><span>이동 완료</span><strong>' + state.documents.filter(d => d.status === "approved").length + '</strong></div></div>' +
-    (!pending.length ? empty("새 문서를 기다리고 있습니다","작업 폴더의 scan 안에 PDF를 넣고 ‘수신 폴더 확인’을 누르세요.") :
+    (!pending.length ? empty("새 문서를 기다리고 있습니다","작업 폴더의 input 안에 PDF를 넣고 ‘수신 폴더 확인’을 누르세요.") :
     '<div class="review-layout"><section class="inbox-list" aria-label="새 문서 목록">' + pending.map(d =>
       '<button class="document ' + (d.id === selectedId ? "selected" : "") + '" data-action="select" data-id="' + d.id + '"><span class="status">' + statuses[d.status] + '</span><strong>' + esc(d.title) + '</strong><small>' + esc(d.current_path) + '</small></button>').join("") +
       '</section><section class="panel review-card" id="review"></section></div>');
@@ -167,14 +167,14 @@ async function folders() {
           (state.documents.some(d => d.current_path === entry.path) ? '<a class="button" href="#document/' + state.documents.find(d => d.current_path === entry.path).id + '">문서 확인</a>' : "")) + '</div>').join("") || '<p class="muted">비어 있는 폴더입니다.</p>') + '</div>') +
     panel("관리 묶음별 저장 위치 바꾸기",'<p class="muted">다음 승인부터 적용됩니다. 이미 이동한 문서는 이동 기록에서 되돌린 뒤 다시 승인하세요.</p><form id="folder-form">' +
       field("관리 묶음",'<select name="group_id" required>' + groupOptions("") + '</select>') +
-      field("작업 폴더 안의 상대 경로",input("folder","","예: 분류문서/안전관리/정기교육")) +
+      field("output 안의 상대 경로 (output/으로 시작)",input("folder","","예: output/안전관리/정기교육")) +
       field("보관 BOX",input("box")) + field("관리자",input("manager")) + '<button class="primary">폴더 지정</button></form>');
 }
 function learning() {
   const docs = state.documents.filter(d => d.status === "approved");
   main.innerHTML = header("학습 자료","사람이 확인한 분류를 정답으로 쌓고, 평가용은 학습에서 제외합니다.",button("train","학습하고 평가하기",true)) +
     '<div class="counts"><div><span>학습용</span><strong>' + docs.filter(d => d.dataset === "train").length + '</strong></div><div><span>평가용</span><strong>' + docs.filter(d => d.dataset === "test").length + '</strong></div></div>' +
-    '<div class="info">준비하신 문서를 scan에 복사해 읽고 승인한 뒤 용도를 지정하세요. 최소 2개 분류에 각각 학습 문서 2건 이상이 필요합니다. 같은 내용의 파일은 중복 등록되지 않습니다.</div>' +
+    '<div class="info">준비하신 문서를 input에 복사해 읽고 승인한 뒤 용도를 지정하세요. 최소 2개 분류에 각각 학습 문서 2건 이상이 필요합니다. 같은 내용의 파일은 중복 등록되지 않습니다.</div>' +
     panel("승인한 문서",docs.length ? docs.map(d =>
       '<div class="dataset-row"><div><strong>' + esc(d.title) + '</strong><small>' + esc(groupName(d.final_group)) +
       '</small></div><select aria-label="자료 용도" data-dataset="' + d.id + '">' +
@@ -189,7 +189,7 @@ function learning() {
 function settings() {
   main.innerHTML = header("설정","작업 폴더와 문자 인식 환경을 지정합니다.") + '<div class="simple-grid">' +
     panel("작업 환경",'<form id="workspace-form">' + field("작업 폴더 전체 경로",input("path",state.workspace)) +
-      '<p class="muted">폴더 안에 scan과 문서정보 저장 공간을 만듭니다. 작업 폴더를 바꾸면 해당 폴더의 목록을 엽니다.</p>' +
+      '<p class="muted">폴더 안에 input·output과 문서정보 저장 공간을 만듭니다. 작업 폴더를 바꾸면 해당 폴더의 목록을 엽니다.</p>' +
       field("Tesseract 실행 파일 경로",input("tesseract",state.tesseract)) +
       field("발주처 기관명·부서명 (쉼표로 구분)",input("client_aliases",state.aliases.client_aliases || "")) +
       field("시공사 회사명 (쉼표로 구분)",input("contractor_aliases",state.aliases.contractor_aliases || "")) +
