@@ -1,0 +1,133 @@
+"""Text-only PDF reading and supervised text classification."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import fitz
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.pipeline import make_pipeline
+from sklearn.svm import LinearSVC
+from grouping import recommend_group
+
+ALIASES = {
+    "E-1-2": ("시공상세도 검토(승인) 요청서",),
+    "D-1-2": ("기술검토의견서",),
+    "E-2-2": ("검측 요청서", "검측 결과 통보", "검측결과통보서"),
+}
+
+
+def normalized(text):
+    return re.sub(r"[^가-힣a-z0-9]", "", text.casefold())
+
+
+def read_text(path, tesseract=""):
+    executable = tesseract or shutil.which("tesseract")
+    pages, notices = [], []
+    languages_checked = False
+    language_error = ""
+    with fitz.open(path) as pdf:
+        if pdf.needs_pass:
+            raise ValueError("암호가 걸린 PDF입니다.")
+        for index in range(min(3, len(pdf))):
+            page = pdf[index]
+            text = page.get_text("text")
+            needs_ocr = not normalized(text) or (page.get_images() and len(normalized(text)) < 100)
+            if needs_ocr:
+                if executable and not languages_checked:
+                    languages = subprocess.run([executable, "--list-langs"], capture_output=True,
+                        encoding="utf-8", errors="replace", timeout=15,
+                        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                    installed = {line.strip() for line in languages.stdout.splitlines()}
+                    if languages.returncode or not {"kor", "eng"}.issubset(installed):
+                        language_error = "한국어 OCR 언어 데이터(kor·eng)를 설치하세요."
+                    languages_checked = True
+                if language_error:
+                    notices.append(language_error)
+                elif not executable:
+                    notices.append(str(index + 1) + "쪽 OCR 실행기 미설정")
+                else:
+                    with tempfile.TemporaryDirectory(prefix="cm-text-") as folder:
+                        source = Path(folder) / "page.png"
+                        page.get_pixmap(matrix=fitz.Matrix(2, 2)).save(source)
+                        result = subprocess.run(
+                            [executable, str(source), "stdout", "-l", "kor+eng", "--psm", "6"],
+                            capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                        if result.returncode:
+                            raise ValueError("한국어 OCR 실패. kor·eng 언어 데이터를 확인하세요. " + result.stderr[:200])
+                        text = text + "\n" + result.stdout
+            pages.append(text)
+    if not pages:
+        raise ValueError("페이지가 없는 PDF입니다.")
+    return "\n\n".join(pages), notices
+
+
+def suggest(text, categories, model_row=None, client_aliases="", contractor_aliases=""):
+    content = normalized(text)
+    lines = {normalized(re.sub(r"^\s*제\s*목\s*[:：]\s*", "", line))
+             for line in text.splitlines()[:15]}
+    matches = {}
+    for row in categories:
+        found = [row["name"]] if ((len(normalized(row["name"])) >= 4 and normalized(row["name"]) in content) or normalized(row["name"]) in lines) else []
+        found.extend(word for word in ALIASES.get(row["code"], ()) if normalized(word) in lines)
+        if found:
+            matches[row["code"]] = (row["group_id"],found)
+    title_groups = {group for title, group in {
+        "상세도": "construction-details", "시공상세도": "construction-details",
+        "검측서": "construction-inspection"}.items() if normalized(title) in lines}
+    groups = {group_id for group_id, words in matches.values()} | title_groups
+    if len(groups) == 1:
+        code = next(iter(matches)) if len(matches) == 1 else ""
+        evidence = ", ".join(word for _, words in matches.values() for word in words)
+        return code, next(iter(groups)), "문서명·제목 일치 · " + (evidence or "관리 묶음 제목")
+    if groups:
+        return "", "", "여러 관리 묶음이 일치합니다. 직접 확인하세요."
+    group_id, reason = recommend_group(text,"",categories,client_aliases,contractor_aliases)
+    if group_id:
+        return "", group_id, reason
+    if model_row and content:
+        examples = json.loads(model_row["training"])
+        model = fit_model(examples)
+        return "", str(model.predict([text])[0]), "승인 자료로 학습한 관리 묶음 모델 v" + str(model_row["id"]) + " 추천"
+    return "", "", reason
+
+
+
+def fit_model(examples):
+    model = make_pipeline(
+        TfidfVectorizer(analyzer="char", ngram_range=(2, 4), max_features=30000, sublinear_tf=True),
+        LinearSVC(random_state=42))
+    model.fit([row["text"] for row in examples], [row["code"] for row in examples])
+    return model
+
+
+def train(db):
+    rows = db.execute("""SELECT id,digest,text,final_group,dataset FROM documents
+                         WHERE status='approved' AND dataset<>'none' AND text<>''""").fetchall()
+    training = [dict(id=r["id"], digest=r["digest"], text=r["text"], code=r["final_group"])
+                for r in rows if r["dataset"] == "train"]
+    testing = [dict(id=r["id"], digest=r["digest"], text=r["text"], code=r["final_group"])
+               for r in rows if r["dataset"] == "test"]
+    counts = {}
+    for row in training:
+        counts[row["code"]] = counts.get(row["code"], 0) + 1
+    if len(counts) < 2 or min(counts.values()) < 2:
+        raise ValueError("최소 2개 분류에 각각 학습 문서 2건 이상이 필요합니다.")
+    model = fit_model(training)
+    correct = None
+    results = []
+    if testing:
+        predictions = model.predict([row["text"] for row in testing])
+        for row, prediction in zip(testing, predictions):
+            results.append(dict(id=row["id"], expected=row["code"], prediction=str(prediction),
+                                correct=row["code"] == prediction))
+        correct = sum(row["correct"] for row in results)
+    metrics = dict(train_count=len(training), test_count=len(testing),
+                   correct=correct, accuracy=correct / len(testing) if testing else None,
+                   results=results, classes=counts)
+    return training, testing, metrics

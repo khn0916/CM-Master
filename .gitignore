@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+runtime/
+work/
+*.sqlite3*
+.env
+scan/
+분류문서/
+.cm-master/
+*.pdf
+*.joblib
+
+input/
+output/
