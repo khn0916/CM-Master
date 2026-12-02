@@ -50,9 +50,9 @@ def run():
                 assert page.locator('details[data-folder="input/현장 A"]').get_attribute("open") is None
                 page.locator('details[data-folder="input/현장 A"] summary').click()
                 page.get_by_role("button",name="scan003.pdf").click()
-                page.wait_for_function("document.querySelector('.review-top p')?.textContent.includes('scan003.pdf')")
+                page.wait_for_function("document.querySelector('.review-top h2')?.textContent.includes('scan003.pdf')")
                 assert page.locator("#final-group").input_value()=="", "Must begin with human choice"
-                original=page.locator(".review-top p").inner_text()
+                original=page.locator(".review-top h2").inner_text().replace("\\", "/")
                 page.locator('nav a[data-tab="folders"]').click()
                 page.get_by_role("button",name="분류 폴더 모두 만들기").click()
                 page.wait_for_function("document.querySelector('#notice').textContent.includes('새 폴더')")
@@ -60,13 +60,17 @@ def run():
                 assert (root/"output"/"시공"/"검측서").is_dir()
                 page.locator('nav a[data-tab="inbox"]').click()
                 page.locator("#final-group").select_option("construction-inspection")
-                page.get_by_role("button",name="다음: 파일 이름",exact=True).click()
                 page.locator("#filename").fill("2026-12-02 1층 검측서")
                 page.get_by_role("button",name="다음 쪽",exact=True).click()
                 page.wait_for_function("document.querySelector('.page-nav').textContent.includes('2 / 5쪽')")
                 assert page.locator("#filename").input_value()=="2026-12-02 1층 검측서", "Page navigation lost name"
                 page.locator("#pdf-zoom").select_option("150")
                 page.wait_for_function("document.querySelector('#pdf-image').complete && document.querySelector('#pdf-image').naturalWidth > 0")
+                assert page.locator("header nav").count() == 1
+                assert page.locator(".pane-title button[aria-label='새로고침']").count() == 1
+                assert page.locator(".review-top").locator("h2").count() == 1
+                assert page.locator(".pdf-scroll").bounding_box()["y"] < page.locator(".page-nav").bounding_box()["y"]
+                assert page.locator(".workflow-stage").count() == 3
                 left=page.locator(".pdf-view").bounding_box()
                 right=page.locator(".inspection").bounding_box()
                 assert left["x"]+left["width"]<=right["x"]+1, "Desktop must show PDF left and workflow right"
@@ -78,14 +82,13 @@ def run():
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile overflow"
                 page.screenshot(path=str(artifacts/"CM-Master-모바일-화면.png"),full_page=True)
                 page.set_viewport_size({"width":1440,"height":1000})
-                page.get_by_role("button",name="다음: 이동 확인",exact=True).click()
                 page.locator(".move-summary").wait_for(state="visible")
                 assert "2026-12-02 1층 검측서.pdf" in page.locator(".move-summary").inner_text()
                 page.get_by_role("button",name="승인하고 이동 · 다음 문서",exact=True).click()
                 page.wait_for_function("document.querySelector('#pending-count').textContent === '2'")
                 assert (root/"output"/"시공"/"검측서"/"2026-12-02 1층 검측서.pdf").is_file()
                 assert not (root/original).exists()
-                page.wait_for_function("document.querySelector('.review-top p')?.textContent.includes('scan001.pdf')")
+                page.wait_for_function("document.querySelector('.review-top h2')?.textContent.includes('scan001.pdf')")
                 page.reload()
                 page.locator("#final-group").wait_for()
                 assert page.locator("#pending-count").inner_text()=="2"

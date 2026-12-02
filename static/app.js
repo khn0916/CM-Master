@@ -13,7 +13,7 @@ const fileOrder = new Intl.Collator("ko", {numeric:true, sensitivity:"base"});
 function draftFor(doc) {
   if (!drafts.has(doc.id) || (doc.status === 'approved' && drafts.get(doc.id).revision !== doc.revision)) {
     drafts.set(doc.id, {revision:doc.revision, group:doc.final_group || "", code:doc.final_code || "",
-      filename:doc.current_path.replaceAll("\\", "/").split("/").pop(), step:1});
+      filename:fileName(doc.current_path)});
   }
   drafts.get(doc.id).revision=doc.revision;
   return drafts.get(doc.id);
@@ -131,11 +131,9 @@ async function inbox() {
           esc(fileName(entry.path)) + '</span></button>';
       }).join("") + '</div></details>';
   }
-  main.innerHTML = '<section class="explorer"><div class="explorer-toolbar">' +
-    '<h1>새 스캔 문서</h1><div class="address-bar">' +
-    esc(pathLabel(normalizedPath(state.workspace) + "/input")) + '</div>' +
-    button("scan", "↻ 새로고침") + '</div><div class="explorer-body">' +
-    '<aside class="input-tree" aria-label="입력 폴더"><div class="pane-title">폴더 및 PDF</div>' +
+  main.innerHTML = '<section class="explorer" aria-label="새 스캔 문서"><div class="explorer-body">' +
+    '<aside class="input-tree" aria-label="입력 폴더"><div class="pane-title">폴더 및 PDF' +
+    '<button type="button" class="refresh-icon" data-action="scan" aria-label="새로고침" title="새로고침">↻</button></div>' +
     '<div class="tree-scroll">' + tree("input") + '</div><div class="tree-status">' +
     entries.filter(entry => !entry.folder).length + '개 PDF</div></aside>' +
     '<section class="review-card" id="review">' + (!selected ?
@@ -158,38 +156,47 @@ async function review() {
   const id = selectedId;
   const d = await api("/api/documents/" + id);
   if (id !== selectedId || (!tab().startsWith("document/") && tab() !== "inbox") || !document.querySelector("#review")) return;
+  const workflowScroll = selectedDoc?.id === id ? document.querySelector(".inspection")?.scrollTop : 0;
   selectedDoc = d;
   pageNumber = Math.min(pageNumber, Math.max(1, d.pages || 1));
   const draft = draftFor(d), approved = d.status === "approved";
   const row = state.groups.find(r => r.id === draft.group);
-  const filename = draft.filename.toLowerCase().endsWith(".pdf") ? draft.filename : draft.filename + ".pdf";
-  const step = draft.step;
   document.querySelector("#review").innerHTML =
-    '<div class="review-top"><div><h2>' + esc(d.title) + '</h2><p>' + esc(d.current_path) + '</p></div>' +
-    '<span class="status">' + (approved ? '이동 완료' : '직접 분류') + '</span></div>' +
-    '<div class="review-columns"><section class="pdf-view" aria-label="PDF 미리보기"><div class="page-nav">' +
+    '<div class="review-top"><h2>' + esc(pathLabel(normalizedPath(d.current_path))) + '</h2></div>' +
+    '<div class="review-columns"><section class="pdf-view" aria-label="PDF 미리보기">' +
+    '<div class="pdf-scroll"><img id="pdf-image" style="width:' + zoom + '%" src="/api/documents/' + d.id + '/page/' + pageNumber + '" alt="PDF 원문 ' + pageNumber + '쪽"></div>' +
+    '<p id="pdf-error" role="status"></p><div class="page-nav">' +
     button("page-prev","이전 쪽",false,pageNumber === 1 ? "disabled" : "") +
     '<span>' + pageNumber + ' / ' + d.pages + '쪽</span>' + button("page-next","다음 쪽",false,pageNumber >= d.pages ? "disabled" : "") +
-    '<label class="zoom-label">확대 <select id="pdf-zoom">' + [100,125,150,200].map(z => '<option value="' + z + '"' + (zoom === z ? ' selected' : '') + '>' + z + '%</option>').join('') + '</select></label></div>' +
-    '<div class="pdf-scroll"><img id="pdf-image" style="width:' + zoom + '%" src="/api/documents/' + d.id + '/page/' + pageNumber + '" alt="PDF 원문 ' + pageNumber + '쪽"></div><p id="pdf-error" role="status"></p></section>' +
-    '<section class="inspection" aria-label="문서 처리 순서"><h2>문서 정리 순서</h2><p class="muted">왼쪽 원문을 보고 순서대로 처리하세요.</p>' +
+    '<label class="zoom-label">확대 <select id="pdf-zoom">' + [100,125,150,200].map(z => '<option value="' + z + '"' + (zoom === z ? ' selected' : '') + '>' + z + '%</option>').join('') + '</select></label></div></section>' +
+    '<section class="inspection" aria-label="문서 정리" tabindex="0">' +
     (d.error ? '<div class="info warning">' + esc(d.error) + '</div>' : '') +
-    '<ol class="workflow-steps" aria-label="처리 단계">' + ['분류 선택','이름 변경','확인·이동'].map((label,i) => '<li class="' + (step === i+1 ? 'current' : step > i+1 ? 'done' : '') + '"' + (step === i+1 ? ' aria-current="step"' : '') + '><span>' + (i+1) + '</span>' + label + '</li>').join('') + '</ol>' +
     (approved ? '<div class="info">저장 위치<br>' + esc(d.current_path) + '</div><p>관리 묶음: ' + esc(groupName(d.final_group)) + '</p><p class="muted">수정하려면 이동 기록에서 되돌린 뒤 다시 처리하세요.</p><a class="button" href="#history">이동 기록 열기</a>' :
-    '<div class="workflow-stage"' + (step !== 1 ? ' hidden' : '') + '><h3>1. 어디에 보관할까요?</h3>' +
+    '<section class="workflow-stage"><h3>1. 저장 폴더 선택</h3>' +
     field('저장 폴더','<select id="final-group">' + groupOptions(draft.group) + '</select>') +
     '<details><summary>기존 분류번호 참고 (선택)</summary>' + field('세부분류','<select id="final-code">' + detailOptions(draft.group,draft.code) + '</select>') + '<p id="legacy-info" class="muted"></p></details>' +
-    '<div id="classification-info">' + info(row) + '</div>' + button('workflow-name','다음: 파일 이름',true) + '</div>' +
-    '<div class="workflow-stage"' + (step !== 2 ? ' hidden' : '') + '><h3>2. 저장할 이름을 정하세요</h3><p class="muted">원래 이름: ' + esc(d.current_path.replaceAll("\\","/").split('/').pop()) + '</p>' +
+    '<div id="classification-info">' + info(row) + '</div></section>' +
+    '<section class="workflow-stage"><h3>2. 파일 이름 입력</h3>' +
     field('파일 이름','<input id="filename" value="' + esc(draft.filename) + '" autocomplete="off" spellcheck="false">') +
     button('original-name','원래 이름 사용') +
-    '<p class="muted">.pdf는 자동으로 붙습니다. 같은 이름이 있으면 번호를 붙여 보존합니다.</p><div class="actions">' + button('workflow-classify','이전: 분류') + button('workflow-confirm','다음: 이동 확인',true) + '</div></div>' +
-    '<div class="workflow-stage"' + (step !== 3 ? ' hidden' : '') + '><h3>3. 이름과 폴더를 확인하세요</h3><p>선택한 분류: <strong>' + esc(groupName(draft.group)) + '</strong></p><dl class="move-summary"><dt>이전 파일</dt><dd>' + esc(d.current_path) + '</dd><dt>저장할 파일</dt><dd>' + esc((row?.folder || '') + '/' + filename) + '</dd></dl><p class="muted">승인하면 이름 변경·폴더 이동·이력 저장을 함께 처리하고 다음 문서를 엽니다.</p><div class="actions">' + button('workflow-name','이전: 이름 수정') + '</div><div class="approval">' + button('approve','승인하고 이동 · 다음 문서',true,d.status === 'reading' ? 'disabled' : '') + '</div></div>' +
+    '<p class="muted">.pdf는 자동으로 붙습니다. 같은 이름이 있으면 번호를 붙여 보존합니다.</p></section>' +
+    '<section class="workflow-stage"><h3>3. 확인하고 이동</h3><dl class="move-summary"><dt>저장할 파일</dt><dd id="destination-preview"></dd></dl>' +
+    '<div class="approval">' + button('approve','승인하고 이동 · 다음 문서',true) + '</div></section>' +
     '<details class="future-tools"><summary>문자 읽기·추천 참고 (선택)</summary><p class="muted">문자 읽기 없이 직접 분류할 수 있습니다. 단어 점수 기반 자동 분류는 후속 단계입니다.</p>' + button('read',d.text ? '문자 다시 읽기' : '앞 3쪽 문자 읽기',false,d.status === 'reading' ? 'disabled' : '') + '<p class="muted">' + esc(d.reason || '추천은 참고용입니다.') + '</p><p>' + esc(groupName(d.suggestion_group)) + '</p>' +
     field('인식한 문자','<textarea readonly rows="5">' + esc(d.text) + '</textarea>') + '</details>') + '</section></div>';
+  document.querySelector(".inspection").scrollTop = workflowScroll || 0;
   if (!approved) {
     const group = document.querySelector('#final-group');
     const code = document.querySelector('#final-code');
+    const name = document.querySelector("#filename");
+    function updateDestination() {
+      const folder = state.groups.find(item => item.id === draft.group)?.folder;
+      const entered = draft.filename.trim();
+      const filename = entered.toLowerCase().endsWith(".pdf") ? entered : entered + ".pdf";
+      document.querySelector("#destination-preview").textContent = folder && entered
+        ? pathLabel(folder + "/" + filename) : "저장 폴더와 파일 이름을 확인하세요.";
+      document.querySelector('[data-action="approve"]').disabled = !folder || !entered || d.status === "reading";
+    }
     function showLegacy() {
       const legacy=state.catalog.find(r => r.code === draft.code);
       document.querySelector('#legacy-info').textContent=legacy ? '기존표 BOX ' + (legacy.box || '—') + ' · 관리자 ' + (legacy.manager || '—') : '세부분류는 생략해도 됩니다.';
@@ -199,9 +206,11 @@ async function review() {
       code.innerHTML=detailOptions(draft.group,'');
       document.querySelector('#classification-info').innerHTML=info(state.groups.find(r => r.id === draft.group));
       showLegacy();
+      updateDestination();
     });
     code.addEventListener('change', () => {draft.code=code.value;showLegacy();});
-    document.querySelector('#filename').addEventListener('input',e => {draft.filename=e.target.value;});
+    name.addEventListener('input', () => { draft.filename = name.value; updateDestination(); });
+    updateDestination();
     showLegacy();
   }
   document.querySelector('#pdf-zoom').addEventListener('change',e => {
@@ -290,27 +299,17 @@ main.addEventListener("click", async e => {
         return;
       case "original-name": {
         const name = document.querySelector("#filename");
-        name.value = draftFor(selectedDoc).filename = fileName(selectedDoc.current_path);
+        name.value = fileName(selectedDoc.current_path);
+        name.dispatchEvent(new Event('input'));
         name.focus();
         name.select();
         return;
       }
       case "read": await api("/api/documents/" + selectedId + "/read",{}); toast("문자 읽기를 시작했습니다."); break;
-      case "workflow-classify": draftFor(selectedDoc).step=1; await review(); return;
-      case "workflow-name": {
-        const draft=draftFor(selectedDoc);
-        if (!draft.group) throw new Error('관리 묶음을 선택하세요.');
-        draft.step=2; await review(); document.querySelector('#filename').focus(); return;
-      }
-      case "workflow-confirm": {
-        const draft=draftFor(selectedDoc);
-        if (!draft.filename.trim()) throw new Error('파일 이름을 입력하세요.');
-        draft.step=3; await review(); return;
-      }
       case "approve": {
         const draft=draftFor(selectedDoc);
         const approvedId = selectedDoc.id;
-        if (!draft.group || draft.step !== 3) throw new Error('분류와 이름을 먼저 확인하세요.');
+        if (!draft.group || !draft.filename.trim()) throw new Error('분류와 이름을 먼저 확인하세요.');
         const r=await api('/api/documents/' + approvedId + '/approve',{
           code:draft.code,group_id:draft.group,filename:draft.filename,revision:selectedDoc.revision});
         drafts.delete(approvedId);
