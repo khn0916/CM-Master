@@ -4,7 +4,9 @@ from windows_startup import relaunch_with_gui_python
 if __name__ == "__main__":
     if not relaunch_with_gui_python(__file__):
         try:
+            import sys
             from app import main
+            sys.argv.append("--open-browser")
             main()
         except Exception as error:
             import tkinter as tk

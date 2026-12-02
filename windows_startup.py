@@ -15,7 +15,7 @@ def relaunch_with_gui_python(script_path):
     if not gui_executable.is_file():
         raise RuntimeError(
             "GUI 실행용 pythonw.exe를 찾지 못했습니다. "
-            "설치된 감리문서함 EXE를 실행하거나 Python 설치를 복구하세요."
+            "Python 설치를 복구하거나 터미널에서 server.py를 실행하세요."
         )
     subprocess.Popen(
         [str(gui_executable), str(Path(script_path).resolve()), *sys.argv[1:]],

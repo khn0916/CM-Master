@@ -1,20 +1,37 @@
-# CM Master · 감리 문서함 · Python 웹 MVP 0.3.0
+# CM Master · 감리 문서함 · Python 웹 서버 0.3.1
 
 감리사 한 명이 작업 폴더의 새 스캔 문서를 확인하고, 분류를 승인한 뒤 이동하는 웹 프로그램입니다. 화면은 브라우저에서 열고 파일 접근·문자 인식·SQLite 저장은 해당 Windows PC의 Python 서버가 수행합니다.
 
 ## 시작하기
 
-개발 실행에는 Python 3.12가 필요합니다. Windows에서 setup_windows.cmd를 한 번 실행한 후 start_windows.vbs를 더블클릭하면 명령창 없이 서버와 브라우저를 엽니다. 이미 사용 중이면 같은 주소를 다시 여세요.
+Python 3.12 서버와 웹 브라우저로 실행합니다. EXE 빌드나 설치 프로그램은 사용하지 않습니다. 작업 폴더가 있는 PC에서 서버를 켜고 같은 PC의 Chrome·Edge 등으로 접속합니다.
 
-명령행 실행은 다음과 같습니다.
+Windows 첫 설정:
 
-    python -m venv .venv
-    .venv\Scripts\python -m pip install -r requirements.txt
-    .venv\Scripts\python app.py --work-dir "C:\현장문서"
+```bat
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+```
 
-브라우저 주소는 http://127.0.0.1:8765 입니다. 터미널로 실행했다면 Ctrl+C로 서버를 종료합니다. 브라우저 창을 닫아도 Python 서버는 계속 실행됩니다. GUI 실행을 종료하려면 현재 버전에서는 작업 관리자에서 해당 pythonw.exe 프로세스를 종료해야 합니다.
+서버 실행:
 
-Linux/macOS 개발 환경에서는 가상환경의 bin/python을 사용합니다. --port와 --no-browser 옵션을 사용할 수 있습니다.
+```bat
+.venv\Scripts\python server.py --work-dir "C:\현장문서"
+```
+
+브라우저에서 **http://127.0.0.1:8765** 를 엽니다. 서버가 켜져 있는 동안 사용할 수 있습니다. 터미널에 접속 주소와 작업 폴더가 표시되고 **Ctrl+C**로 종료합니다. 브라우저를 닫아도 서버는 계속 실행됩니다.
+
+명령 입력을 줄이려면 최초 한 번 `setup_windows.cmd`, 이후 `start_server.cmd`를 실행해도 됩니다. CMD 파일은 Python 명령 실행을 돕는 스크립트이며 EXE가 아닙니다. 기본 실행은 브라우저를 자동으로 열지 않습니다. 자동으로 열려면 `--open-browser`를 붙이세요. 이전 VBS 실행 파일은 호환용으로 남아 있지만 새 실행 절차에는 사용하지 않습니다.
+
+Linux/macOS:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python server.py --work-dir "/your/work/folder"
+```
+
+`--port 8766`으로 접속 포트를 변경할 수 있습니다. 파일 처리는 서버 PC의 작업 폴더에서 수행됩니다. 현재는 같은 PC에서만 접속할 수 있으며 인터넷 공개·다른 PC 접속용 인증은 후속 범위입니다.
 
 ## 처음 사용하는 순서
 
@@ -81,4 +98,4 @@ Vercel에서 화면을 제공하더라도 사용자 PC의 폴더에는 Python �
 
 실제 PDF를 생성해 수동 이름 변경·이동·원래 이름 복구, Windows 파일 이름 제한, 전체 폴더 생성·재실행, 전체 PDF 미리보기, 승인 전 보존, 승인 이동, 되돌리기, 삭제 실패 복구, 덮어쓰기 방지, 원본 변경 차단, 앞 3쪽 판독, 학습·평가 분리와 모델 기록, 백업을 검사합니다.
 
-Windows 브라우저 화면과 VBS 실행은 현재 Linux 환경에서 직접 확인하지 못했습니다. 설치 EXE는 이번 웹 MVP에 포함되지 않습니다. Tesseract와 언어 데이터도 별도 설치가 필요합니다. 제공받을 100개 문서로 학습·평가한 결과는 아직 없습니다.
+Windows 브라우저 화면과 VBS 실행은 현재 Linux 환경에서 직접 확인하지 못했습니다. EXE 배포는 개발 범위에서 제외합니다. Tesseract와 언어 데이터도 별도 설치가 필요합니다. 제공받을 100개 문서로 학습·평가한 결과는 아직 없습니다.
