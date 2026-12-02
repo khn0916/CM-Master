@@ -1,0 +1,289 @@
+"""Single-user browser application served on the Windows PC owning the workspace."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import tempfile
+import threading
+import webbrowser
+
+import fitz
+from flask import Flask, g, jsonify, render_template, request, send_file, session
+from waitress import serve
+
+import recognition
+import storage
+
+BASE = Path(__file__).resolve().parent
+EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
+
+
+def create_app(root, tesseract="", config_path=None):
+    app = Flask(__name__)
+    app.secret_key = secrets.token_hex(32)
+    app.config.update(WORKSPACE=storage.initialize(root, BASE / "reference" / "catalog.csv", reset_reads=True),
+                      TESSERACT=tesseract, MAX_CONTENT_LENGTH=20 * 1024 * 1024,
+                      SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict")
+    storage.recover(app.config["WORKSPACE"])
+
+    @app.before_request
+    def protect_local_files():
+        if request.host.split(":")[0] not in ("127.0.0.1", "localhost"):
+            return jsonify(error="이 PC의 주소로 접속하세요."), 403
+        g.root = app.config["WORKSPACE"]
+        if request.method == "POST":
+            if not session.get("token") or request.headers.get("X-CSRF-Token") != session["token"]:
+                return jsonify(error="화면을 새로고침한 후 다시 실행하세요."), 403
+            if request.headers.get("Origin") and request.headers["Origin"] != request.host_url.rstrip("/"):
+                return jsonify(error="다른 사이트에서의 파일 변경 요청을 거부했습니다."), 403
+
+    @app.errorhandler(ValueError)
+    def value_error(error):
+        return jsonify(error=str(error)), 400
+
+    @app.errorhandler(OSError)
+    def io_error(error):
+        return jsonify(error="파일 접근에 실패했습니다. 경로와 사용 권한을 확인하세요. " + str(error)), 400
+
+    @app.get("/")
+    def home():
+        session.setdefault("token", secrets.token_hex(32))
+        return render_template("index.html", token=session["token"])
+
+    @app.get("/api/state")
+    def state():
+        with storage.connection(g.root) as db:
+            docs = [dict(row) for row in db.execute("SELECT * FROM documents ORDER BY created_at DESC,id DESC")]
+            for row in docs:
+                row.pop("text")
+            history = [dict(row) for row in db.execute("""SELECT h.*, d.title FROM history h
+                          JOIN documents d ON d.id=h.document_id ORDER BY h.id DESC LIMIT 200""")]
+            models = [dict(id=r["id"], created_at=r["created_at"], label_space=r["label_space"], metrics=json.loads(r["metrics"]))
+                      for r in db.execute("SELECT * FROM models ORDER BY id DESC")]
+            return jsonify(workspace=str(g.root), catalog=storage.catalog(db), documents=docs,
+                           groups=[dict(r) for r in db.execute("SELECT * FROM management_groups ORDER BY CASE WHEN id LIKE 'legacy:%' THEN 1 ELSE 0 END,name")],
+                           aliases={r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")},
+                           history=history, models=models, tesseract=app.config["TESSERACT"])
+
+    @app.post("/api/workspace")
+    def workspace():
+        data = request.get_json()
+        folder = data.get("path", "").strip()
+        if not folder or not Path(folder).expanduser().is_absolute():
+            raise ValueError("작업 폴더의 전체 경로를 입력하세요.")
+        aliases = {key: str(data.get(key, "")).strip()
+                   for key in ("client_aliases", "contractor_aliases")}
+        if any(len(value) > 1000 for value in aliases.values()):
+            raise ValueError("기관명은 1000자 이내로 입력하세요.")
+        with storage.LOCK:
+            destination = storage.initialize(folder, BASE / "reference" / "catalog.csv")
+            app.config["WORKSPACE"] = destination
+            app.config["TESSERACT"] = data.get("tesseract", "").strip()
+            storage.recover(destination)
+            with storage.connection(destination) as db, db:
+                for key, value in aliases.items():
+                    db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)",(key,value))
+            if config_path:
+                target = Path(config_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_suffix(".tmp")
+                temporary.write_text(json.dumps({"workspace": str(destination),
+                                                "tesseract": app.config["TESSERACT"]}, ensure_ascii=False))
+                temporary.replace(target)
+        return jsonify(ok=True)
+
+    @app.post("/api/scan")
+    def scan():
+        return jsonify(storage.discover(g.root))
+
+    def read_document(root, document_id, ocr):
+        try:
+            with storage.connection(root) as db:
+                row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+                source = storage.inside(root, row["current_path"])
+                with tempfile.TemporaryDirectory(prefix="cm-read-") as folder:
+                    snapshot = Path(folder) / "document.pdf"
+                    shutil.copyfile(source, snapshot)
+                    if storage.digest(snapshot) != row["digest"]:
+                        raise ValueError("원본이 바뀌었습니다. 수신 폴더를 다시 확인하세요.")
+                    text, notices = recognition.read_text(snapshot, ocr)
+                if storage.digest(source) != row["digest"]:
+                    raise ValueError("판독 중 원본이 변경됐습니다.")
+                aliases = {r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")}
+                suggestion, suggestion_group, reason = recognition.suggest(
+                    text, storage.catalog(db), db.execute("SELECT * FROM models WHERE label_space='group' ORDER BY id DESC LIMIT 1").fetchone(),
+                    aliases.get("client_aliases",""),aliases.get("contractor_aliases",""))
+                with db:
+                    db.execute("""UPDATE documents SET text=?,suggestion=?,suggestion_group=?,reason=?,status='pending',
+                                  error=?,revision=revision+1 WHERE id=?""",
+                               (text, suggestion,suggestion_group,reason, " · ".join(notices), document_id))
+        except Exception as error:
+            with storage.connection(root) as db, db:
+                db.execute("UPDATE documents SET status='pending',error=?,revision=revision+1 WHERE id=?",
+                           (str(error), document_id))
+
+    @app.post("/api/documents/<int:document_id>/read")
+    def read(document_id):
+        with storage.LOCK, storage.connection(g.root) as db:
+            row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            if row is None:
+                raise ValueError("문서를 찾을 수 없습니다.")
+            if row["status"] == "reading":
+                return jsonify(ok=True)
+            if row["status"] == "approved":
+                raise ValueError("승인된 문서는 이동 기록과 학습 자료에서 확인하세요.")
+            with db:
+                db.execute("UPDATE documents SET status='reading' WHERE id=?", (document_id,))
+            EXECUTOR.submit(read_document, g.root, document_id, app.config["TESSERACT"])
+        return jsonify(ok=True)
+
+    @app.get("/api/documents/<int:document_id>")
+    def document(document_id):
+        with storage.connection(g.root) as db:
+            row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            if row is None:
+                raise ValueError("문서를 찾을 수 없습니다.")
+            result = dict(row)
+            try:
+                with fitz.open(storage.inside(g.root, row["current_path"])) as pdf:
+                    result["pages"] = min(3, len(pdf))
+            except Exception:
+                result["pages"] = 1
+            return jsonify(result)
+
+    @app.get("/api/documents/<int:document_id>/page/<int:number>")
+    def page(document_id, number):
+        with storage.connection(g.root) as db:
+            row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            if row is None:
+                raise ValueError("문서를 찾을 수 없습니다.")
+            path = storage.inside(g.root, row["current_path"])
+            with fitz.open(path) as pdf:
+                if number < 1 or number > min(3, len(pdf)):
+                    raise ValueError("앞 3쪽 안에서 페이지를 선택하세요.")
+                pix = pdf[number - 1].get_pixmap(matrix=fitz.Matrix(1.35, 1.35))
+                return app.response_class(pix.tobytes("png"), mimetype="image/png",
+                                          headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/documents/<int:document_id>/approve")
+    def approve(document_id):
+        data = request.get_json()
+        return jsonify(storage.transfer(g.root, document_id, data.get("code", ""), int(data["revision"]),group_id=data.get("group_id")))
+
+    @app.post("/api/history/<int:event_id>/undo")
+    def undo(event_id):
+        with storage.connection(g.root) as db:
+            row = db.execute("SELECT document_id FROM history WHERE id=?", (event_id,)).fetchone()
+            if row is None:
+                raise ValueError("기록을 찾을 수 없습니다.")
+            doc = db.execute("SELECT revision FROM documents WHERE id=?", (row["document_id"],)).fetchone()
+        return jsonify(storage.transfer(g.root, row["document_id"], "", doc["revision"], undo_id=event_id))
+
+    @app.post("/api/recover")
+    def recover():
+        return jsonify(errors=storage.recover(g.root))
+
+    @app.post("/api/folder")
+    def folder():
+        data = request.get_json()
+        relative = data.get("folder", "").strip()
+        if not relative or Path(relative).is_absolute():
+            raise ValueError("작업 폴더 안의 상대 경로를 입력하세요.")
+        path = storage.inside(g.root, relative)
+        if path == g.root or path.is_relative_to((g.root / "scan").resolve()):
+            raise ValueError("분류 폴더는 수신 폴더 scan 밖에 지정하세요.")
+        with storage.LOCK, storage.connection(g.root) as db, db:
+            if not db.execute("SELECT 1 FROM catalog WHERE code=?", (data.get("code"),)).fetchone():
+                raise ValueError("분류코드를 선택하세요.")
+            path.mkdir(parents=True, exist_ok=True)
+            box, manager = str(data.get("box", "")).strip(), str(data.get("manager", "")).strip()
+            if len(box) > 120 or len(manager) > 120:
+                raise ValueError("보관 BOX와 관리자는 120자 이내로 입력하세요.")
+            db.execute("UPDATE catalog SET folder=?,box=?,manager=? WHERE code=?",
+                       (relative, box, manager, data["code"]))
+        return jsonify(ok=True)
+
+    @app.post("/api/group-folder")
+    def group_folder():
+        data=request.get_json()
+        relative=str(data.get("folder","")).strip()
+        if not relative or Path(relative).is_absolute():
+            raise ValueError("작업 폴더 안의 상대 경로를 입력하세요.")
+        path=storage.inside(g.root,relative)
+        if path==g.root or path.is_relative_to((g.root/"scan").resolve()):
+            raise ValueError("수신 폴더 밖에 저장 위치를 지정하세요.")
+        box,manager=str(data.get("box","")).strip(),str(data.get("manager","")).strip()
+        if len(box)>120 or len(manager)>120:
+            raise ValueError("BOX·관리자는 120자 이내로 입력하세요.")
+        with storage.LOCK,storage.connection(g.root) as db,db:
+            if not db.execute("SELECT 1 FROM management_groups WHERE id=?",(data.get("group_id"),)).fetchone():
+                raise ValueError("관리 묶음을 선택하세요.")
+            path.mkdir(parents=True,exist_ok=True)
+            db.execute("UPDATE management_groups SET folder=?,box=?,manager=? WHERE id=?",
+                       (relative,box,manager,data["group_id"]))
+        return jsonify(ok=True)
+
+    @app.get("/api/folders")
+    def folders():
+        relative = request.args.get("path", "")
+        path = g.root if not relative else storage.inside(g.root, relative)
+        if not path.is_dir():
+            raise ValueError("폴더를 찾을 수 없습니다.")
+        entries = [dict(name=p.name, path=str(p.relative_to(g.root)), is_dir=p.is_dir())
+                   for p in sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name))
+                   if p.name != ".cm-master" and p.resolve().is_relative_to(g.root)]
+        return jsonify(path=relative, entries=entries)
+
+    @app.post("/api/dataset")
+    def dataset():
+        data = request.get_json()
+        if data.get("split") not in ("none", "train", "test"):
+            raise ValueError("학습용·평가용 구분을 선택하세요.")
+        with storage.LOCK, storage.connection(g.root) as db, db:
+            row = db.execute("SELECT * FROM documents WHERE id=?", (data.get("id"),)).fetchone()
+            if row is None or row["status"] != "approved" or not row["text"].strip():
+                raise ValueError("OCR 내용이 있고 사람이 승인한 문서만 학습 자료로 지정할 수 있습니다.")
+            db.execute("UPDATE documents SET dataset=? WHERE id=?", (data["split"], row["id"]))
+        return jsonify(ok=True)
+
+    @app.post("/api/train")
+    def train():
+        with storage.LOCK, storage.connection(g.root) as db, db:
+            training, testing, metrics = recognition.train(db)
+            db.execute("INSERT INTO models(created_at,training,test_snapshot,metrics,label_space) VALUES(?,?,?,?,'group')",
+                       (storage.now(), json.dumps(training), json.dumps(testing), json.dumps(metrics)))
+        return jsonify(metrics)
+
+    @app.get("/api/backup")
+    def backup():
+        temporary = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
+        # SQLite serialize creates a consistent metadata snapshot including OCR and history.
+        with storage.LOCK, storage.connection(g.root) as db:
+            temporary.write(db.serialize())
+        temporary.seek(0)
+        return send_file(temporary, as_attachment=True, download_name="CM-Master-문서정보-백업.sqlite3",
+                         mimetype="application/octet-stream")
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--work-dir")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+    config_path = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CM-Master-Web" / "settings.json"
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    root = args.work_dir or config.get("workspace") or str(Path.home() / "Documents" / "CM-Master-작업폴더")
+    app = create_app(root, config.get("tesseract", ""), config_path)
+    if not args.no_browser:
+        threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:" + str(args.port))).start()
+    serve(app, host="127.0.0.1", port=args.port, threads=4)
+
+
+if __name__ == "__main__":
+    main()

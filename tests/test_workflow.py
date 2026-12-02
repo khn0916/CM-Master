@@ -1,0 +1,248 @@
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import fitz
+
+from app import create_app
+import storage
+import recognition
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name) / "현장"
+        self.app = create_app(self.root)
+        self.app.config["TESTING"] = True
+        self.client = self.app.test_client()
+        self.client.get("/")
+        with self.client.session_transaction() as session:
+            self.headers = {"X-CSRF-Token": session["token"]}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def post(self, url, data=None):
+        return self.client.post(url, json=data or {}, headers=self.headers)
+
+    def new_pdf(self, filename="검토.pdf", text="착수신고서 검토 요청"):
+        path = self.root / "scan" / filename
+        document = fitz.open()
+        page = document.new_page()
+        page.insert_text((40, 80), text, fontname="korea")
+        document.save(path)
+        document.close()
+        self.post("/api/scan")
+        docs = self.client.get("/api/state").json["documents"]
+        row = next(d for d in docs if d["current_path"] == str(path.relative_to(self.root)))
+        return path, row
+
+    def test_approval_and_undo_keep_verified_files_and_history(self):
+        path, doc = self.new_pdf()
+        self.assertTrue(path.exists())
+        self.assertFalse((self.root / "분류문서").exists())
+        response = self.post(f"/api/documents/{doc['id']}/approve",
+                             {"code": "A-1-1", "revision": doc["revision"]})
+        self.assertEqual(response.status_code, 200, response.json)
+        target = self.root / response.json["path"]
+        self.assertFalse(path.exists())
+        self.assertEqual(storage.digest(target), doc["digest"])
+        state = self.client.get("/api/state").json
+        self.assertEqual(state["documents"][0]["final_code"], "A-1-1")
+        undo = self.post(f"/api/history/{state['history'][0]['id']}/undo")
+        self.assertEqual(undo.status_code, 200, undo.json)
+        self.assertTrue(path.exists())
+        self.assertFalse(target.exists())
+        self.assertEqual(len(self.client.get("/api/state").json["history"]), 2)
+
+    def test_no_move_before_approval_and_stale_approval_rejected(self):
+        path, doc = self.new_pdf()
+        first = self.post(f"/api/documents/{doc['id']}/approve", {"code":"A-1-1","revision":0})
+        self.assertEqual(first.status_code, 200)
+        duplicate = self.post(f"/api/documents/{doc['id']}/approve", {"code":"I-2-5","revision":0})
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(len(self.client.get("/api/state").json["history"]), 1)
+
+    def test_cleanup_retry_and_existing_file_preservation(self):
+        path, doc = self.new_pdf()
+        original_unlink = Path.unlink
+        def locked(original, *args, **kwargs):
+            if original == path:
+                raise PermissionError("scanner keeps file open")
+            return original_unlink(original, *args, **kwargs)
+        with patch.object(Path, "unlink", locked):
+            response = self.post(f"/api/documents/{doc['id']}/approve", {"code":"A-1-1","revision":0})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["warning"])
+        self.assertTrue(path.exists())
+        self.assertEqual(self.post("/api/recover").json["errors"], [])
+        self.assertFalse(path.exists())
+        self.assertEqual(len(self.client.get("/api/state").json["history"]), 1)
+
+    def test_undo_never_overwrites_a_new_original(self):
+        path, doc = self.new_pdf()
+        response = self.post(f"/api/documents/{doc['id']}/approve", {"code":"A-1-1","revision":0})
+        path.write_bytes(b"new scanner output")
+        history = self.client.get("/api/state").json["history"][0]
+        self.assertEqual(self.post(f"/api/history/{history['id']}/undo").status_code, 400)
+        self.assertEqual(path.read_bytes(), b"new scanner output")
+        self.assertTrue((self.root / response.json["path"]).exists())
+
+    def test_modified_source_and_cross_workspace_path_blocked(self):
+        path, doc = self.new_pdf()
+        path.write_bytes(b"changed")
+        self.assertEqual(self.post(f"/api/documents/{doc['id']}/approve", {"code":"A-1-1","revision":0}).status_code, 400)
+        self.assertEqual(self.post("/api/folder", {"code":"A-1-1","folder":"../outside"}).status_code, 400)
+        self.assertEqual(self.client.get("/api/folders?path=.cm-master").status_code, 400)
+        self.assertEqual(self.client.get("/api/folders?path=../").status_code, 400)
+        self.assertEqual(self.post("/api/folder", {"code":"A-1-1","folder":"scan/inside"}).status_code, 400)
+
+    def test_csrf_and_local_host_validation(self):
+        self.assertEqual(self.client.post("/api/scan", json={}).status_code, 403)
+        self.assertEqual(self.client.get("/api/state", headers={"Host":"external.example"}).status_code, 403)
+
+    def test_real_pdf_read_only_first_three_pages(self):
+        path, doc = self.new_pdf()
+        document = fitz.open()
+        for text in ("착수신고서", "사업관리", "서류", "정기교육"):
+            page = document.new_page()
+            page.insert_text((40,80), text, fontname="korea")
+        document.save(self.root / "four.pdf")
+        document.close()
+        text, notices = recognition.read_text(self.root / "four.pdf")
+        self.assertIn("착수신고서", text)
+        self.assertNotIn("정기교육", text)
+        self.post(f"/api/documents/{doc['id']}/read")
+        for _ in range(100):
+            item = self.client.get(f"/api/documents/{doc['id']}").json
+            if item["status"] != "reading":
+                break
+            time.sleep(.02)
+        self.assertIn("착수신고서", item["text"])
+        self.assertTrue(path.exists())
+
+    def test_learning_separates_gold_test_documents_and_snapshots_model(self):
+        for index, code in enumerate(("A-1-1", "I-2-5")):
+            for number in range(3):
+                label = "착수신고서 사업 착수" if index == 0 else "정기교육 안전 교육"
+                path, doc = self.new_pdf(f"{code}-{number}.pdf", label + str(number))
+                self.post(f"/api/documents/{doc['id']}/approve", {"code":code,"revision":0})
+                with storage.connection(self.root) as db, db:
+                    db.execute("UPDATE documents SET text=? WHERE id=?", (label+str(number), doc["id"]))
+                split = "test" if number == 2 else "train"
+                self.assertEqual(self.post("/api/dataset", {"id":doc["id"],"split":split}).status_code, 200)
+        response = self.post("/api/train")
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.json["train_count"], 4)
+        self.assertEqual(response.json["test_count"], 2)
+        with storage.connection(self.root) as db:
+            model = db.execute("SELECT * FROM models").fetchone()
+            training = json.loads(model["training"])
+            testing = json.loads(model["test_snapshot"])
+        self.assertFalse({r["digest"] for r in training} & {r["digest"] for r in testing})
+
+    def test_backup_can_be_reopened_and_duplicate_scan_is_not_training_duplicate(self):
+        path, doc = self.new_pdf()
+        copy = path.with_name("복사본.pdf")
+        copy.write_bytes(path.read_bytes())
+        self.assertEqual(self.post("/api/scan").json["added"], 0)
+        data = self.client.get("/api/backup")
+        self.assertEqual(data.status_code, 200)
+        snapshot = self.root / "backup.sqlite3"
+        snapshot.write_bytes(data.data)
+        data.close()
+        with sqlite3.connect(snapshot) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+
+    def test_approve_management_group_without_detailed_code(self):
+        path, doc = self.new_pdf()
+        response = self.post(f"/api/documents/{doc['id']}/approve",
+                             {"code":"","group_id":"construction-inspection","revision":0})
+        self.assertEqual(response.status_code,200,response.json)
+        self.assertTrue(response.json["path"].startswith("시공/검측서/"))
+        row = self.client.get(f"/api/documents/{doc['id']}").json
+        self.assertEqual(row["final_group"],"construction-inspection")
+        self.assertEqual(row["final_code"],"")
+        history=self.client.get("/api/state").json["history"][0]
+        self.assertEqual(history["group_id"],"construction-inspection")
+        self.assertEqual(self.post(f"/api/history/{history['id']}/undo").status_code,200)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.client.get(f"/api/documents/{doc['id']}").json["final_group"],"")
+
+    def test_detailed_inspection_codes_share_one_group_and_validate_mismatch(self):
+        categories=self.client.get("/api/state").json["catalog"]
+        detail, group, reason=recognition.suggest("검측대장\n검측 요청서",categories)
+        self.assertEqual(detail,"")
+        self.assertEqual(group,"construction-inspection")
+        self.assertEqual(recognition.suggest("제목: 검측서",categories)[1],"construction-inspection")
+        self.assertEqual(recognition.suggest("제목: 시공상세도",categories)[1],"construction-details")
+        _, doc=self.new_pdf()
+        response=self.post(f"/api/documents/{doc['id']}/approve",
+                           {"code":"A-1-1","group_id":"construction-inspection","revision":0})
+        self.assertEqual(response.status_code,400)
+
+    def test_letter_counterpart_uses_header_not_body_mentions(self):
+        categories=self.client.get("/api/state").json["catalog"]
+        _, group, _=recognition.suggest("수신 : 현장시공회사\n본문 발주처 협의",categories,
+                                       client_aliases="시설사업부",contractor_aliases="현장시공회사")
+        self.assertEqual(group,"letter-contractor")
+        _, group, _=recognition.suggest("수 신 : 시설사업부\n제목: 협의",categories,client_aliases="시설사업부",contractor_aliases="현장시공회사")
+        self.assertEqual(group,"letter-client")
+        _, group, _=recognition.suggest("수신 : 발주처 시공사\n제목: 협의",categories)
+        self.assertEqual(group,"")
+        _, group, _=recognition.suggest("제목: 현황보고\n본문에는 시공사와 발주처가 언급됨",categories)
+        self.assertEqual(group,"")
+
+    def test_group_folder_changes_next_approval_and_is_preserved_on_restart(self):
+        response=self.post("/api/group-folder",{"group_id":"letter-client","folder":"현장공문/발주처","box":"10","manager":"담당"})
+        self.assertEqual(response.status_code,200)
+        storage.initialize(self.root,Path(__file__).resolve().parents[1]/"reference"/"catalog.csv")
+        group=next(g for g in self.client.get("/api/state").json["groups"] if g["id"]=="letter-client")
+        self.assertEqual(group["folder"],"현장공문/발주처")
+        _, doc=self.new_pdf()
+        moved=self.post(f"/api/documents/{doc['id']}/approve",{"group_id":"letter-client","revision":0})
+        self.assertEqual(moved.status_code,200,moved.json)
+        self.assertTrue(moved.json["path"].startswith("현장공문/발주처/"))
+        self.assertEqual(self.post("/api/group-folder",{"group_id":"letter-client","folder":"../outside"}).status_code,400)
+
+    def test_v1_upgrade_preserves_file_locations_and_history(self):
+        # The release v1 schema is kept here to verify real database migration.
+        old_root=Path(self.temp.name)/"old"
+        (old_root/".cm-master").mkdir(parents=True)
+        (old_root/"scan").mkdir()
+        with sqlite3.connect(old_root/".cm-master"/"data.sqlite3") as db:
+            db.executescript("""
+            CREATE TABLE catalog(code TEXT PRIMARY KEY,name TEXT,major TEXT,middle TEXT,box TEXT,manager TEXT,folder TEXT);
+            CREATE TABLE documents(id INTEGER PRIMARY KEY,digest TEXT UNIQUE,original_path TEXT,current_path TEXT,
+                title TEXT,text TEXT DEFAULT '',suggestion TEXT DEFAULT '',reason TEXT DEFAULT '',
+                final_code TEXT DEFAULT '',status TEXT DEFAULT 'pending',dataset TEXT DEFAULT 'none',
+                revision INTEGER DEFAULT 0,created_at TEXT,error TEXT DEFAULT '');
+            CREATE TABLE history(id INTEGER PRIMARY KEY,document_id INTEGER,action TEXT,source TEXT,target TEXT,
+                previous_code TEXT,code TEXT,previous_status TEXT,created_at TEXT,cleanup_pending INTEGER DEFAULT 0,
+                reversed INTEGER DEFAULT 0,detail TEXT DEFAULT '');
+            CREATE TABLE models(id INTEGER PRIMARY KEY,created_at TEXT,training TEXT,test_snapshot TEXT,metrics TEXT);
+            INSERT INTO catalog VALUES('E-2-2','검측요청 및 결과통보서','시공관리','시공성과관리','25','담당','old/inspection');
+            INSERT INTO documents(id,digest,original_path,current_path,title,final_code,status,created_at)
+                VALUES(1,'hash','scan/a.pdf','old/inspection/a.pdf','검측','E-2-2','approved','2026-12-01');
+            INSERT INTO history(id,document_id,action,source,target,previous_code,code,previous_status,created_at)
+                VALUES(1,1,'move','scan/a.pdf','old/inspection/a.pdf','','E-2-2','pending','2026-12-01');
+            PRAGMA user_version=1;
+            """)
+        storage.initialize(old_root,Path(__file__).resolve().parents[1]/"reference"/"catalog.csv")
+        with storage.connection(old_root) as db:
+            doc=dict(db.execute("SELECT * FROM documents").fetchone())
+            event=dict(db.execute("SELECT * FROM history").fetchone())
+            self.assertEqual(doc["current_path"],"old/inspection/a.pdf")
+            self.assertEqual(doc["final_group"],"construction-inspection")
+            self.assertEqual(event["group_id"],"construction-inspection")
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],2)
+        self.assertTrue((old_root/".cm-master"/"before-grouping.sqlite3").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
