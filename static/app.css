@@ -75,7 +75,9 @@ header nav a.active { background: #dedede; color: #242424; font-weight: 750; }
 .workflow-stage h3 { margin: 0 0 12px; }
 .workflow-stage button + p { margin-top: 10px; }
 #destination-preview { margin-bottom: 0; }
-.approval button:disabled { cursor: not-allowed; }
+.approval .primary { background: #595959; border-color: #595959; color: #fff; }
+.approval .primary:hover:not(:disabled) { background: #444; border-color: #444; }
+.approval .primary:disabled { background: #e2e2e2; border-color: #c9c9c9; color: #555; opacity: 1; cursor: not-allowed; }
 @media (min-width: 981px) {
   .explorer .pdf-view, .explorer .inspection { height: max(350px, calc(100dvh - 200px)); }
   .explorer .pdf-scroll { flex: 1; height: auto; min-height: 0; }
