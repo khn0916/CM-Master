@@ -58,10 +58,11 @@ main{padding:26px;min-width:0;max-width:1800px;width:100%;margin:0 auto}h1{font-
 }
 
 /* Top navigation and scrollable document review */
+body > header { background: #f1f1f1; border-bottom-color: #d8d8d8; }
 header nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 header nav a { display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px; border-radius: 6px; text-decoration: none; white-space: nowrap; font-size: .9rem; }
-header nav a:hover { background: #edf5fc; }
-header nav a.active { background: #e3effb; color: #143d60; font-weight: 750; }
+header nav a:hover { background: #e7e7e7; }
+header nav a.active { background: #dedede; color: #242424; font-weight: 750; }
 #pending-count { font-size: .8em; }
 .pane-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .refresh-icon { width: 29px; min-height: 28px; padding: 0; font-size: 1.05rem; line-height: 1; border-radius: 4px; }
