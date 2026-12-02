@@ -20,24 +20,25 @@ main{padding:26px;min-width:0;max-width:1800px;width:100%;margin:0 auto}h1{font-
 .address-bar { flex: 1 1 180px; min-width: 0; padding: 8px 10px; border: 1px solid #c9c9c9; background: white; border-radius: 4px; font-size: .85rem; overflow-wrap: anywhere; }
 
 .explorer-body { display: grid; grid-template-columns: var(--input-tree-width, 22%) 7px minmax(0, 1fr); }
-.input-tree { min-width: 0; display: flex; flex-direction: column; background: #fafafa; }
+/* Keep the Explorer colors local to the folder and PDF list. */
+.input-tree { --tree-line: #d8e2eb; min-width: 0; display: flex; flex-direction: column; background: #fafcfe; color: #172b40; }
 .tree-divider { cursor: col-resize; touch-action: none; user-select: none; background: #e5e5e5; border-left: 1px solid #c9c9c9; }
 .tree-divider:hover, .tree-divider.dragging, .tree-divider:focus-visible { background: #a2a2a2; }
-.pane-title, .tree-status { padding: 9px 12px; font-size: .8rem; background: #efefef; }
-.pane-title { border-bottom: 1px solid #d8d8d8; font-weight: 650; }
-.tree-status { border-top: 1px solid #d8d8d8; color: var(--muted); }
+.pane-title, .tree-status { padding: 9px 12px; font-size: .8rem; background: #f1f5fa; }
+.pane-title { border-bottom: 1px solid var(--tree-line); font-weight: 650; }
+.tree-status { border-top: 1px solid var(--tree-line); color: #52697c; }
 .tree-scroll { overflow: auto; max-height: 76vh; flex: 1; padding: 4px; }
 .tree-scroll summary, .tree-file { display: flex; align-items: center; gap: 7px; text-align: left; width: 100%; min-height: 32px; padding: 4px; border: 1px solid transparent; border-radius: 3px; background: transparent; font-size: .83rem; }
 .tree-scroll summary::-webkit-details-marker { display: none; }
-.tree-scroll summary::before { content: '▸'; color: #595959; }
+.tree-scroll summary::before { content: '▸'; color: #43596f; }
 .tree-scroll details[open] > summary::before { content: '▾'; }
-.tree-children { margin-left: 9px; border-left: 1px solid #dcdcdc; padding-left: 4px; }
-.tree-file { padding-left: 10px; }
-.tree-file.selected { background: #e3e3e3; border-color: #8a8a8a; color: #242424; }
-.tree-scroll summary:hover, .tree-file:not(.selected):not(:disabled):hover { background: #efefef; }
+.tree-children { margin-left: 9px; border-left: 1px solid #dce4ec; padding-left: 4px; }
+.tree-file { padding-left: 10px; color: inherit; }
+.tree-file.selected { background: #dceeff; border-color: #7eb1dd; color: #102a46; }
+.tree-scroll summary:hover, .tree-file:not(.selected):not(:disabled):hover { background: #e9f3fd; }
 .tree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.folder-icon { flex: 0 0 16px; height: 11px; background: #d1d1d1; border: 1px solid #8a8a8a; border-radius: 2px; }
-.pdf-icon { flex: none; font-size: .56rem; padding: 1px 2px; border: 1px solid #9b9b9b; border-radius: 2px; color: #505050; }
+.folder-icon { flex: 0 0 16px; height: 11px; background: #ffd16a; border: 1px solid #d1a547; border-radius: 2px; }
+.pdf-icon { flex: none; font-size: .56rem; padding: 1px 2px; border: 1px solid #d99494; border-radius: 2px; color: #9a3030; }
 .explorer .review-columns { grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr); }
 .explorer .review-top { padding: 10px 14px; }
 .explorer .review-top h2 { font-size: 1rem; }
