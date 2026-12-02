@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -156,7 +157,7 @@ class WorkflowTests(unittest.TestCase):
         snapshot = self.root / "backup.sqlite3"
         snapshot.write_bytes(data.data)
         data.close()
-        with sqlite3.connect(snapshot) as db:
+        with closing(sqlite3.connect(snapshot)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
 
     def test_approve_management_group_without_detailed_code(self):
@@ -164,7 +165,7 @@ class WorkflowTests(unittest.TestCase):
         response = self.post(f"/api/documents/{doc['id']}/approve",
                              {"code":"","group_id":"construction-inspection","revision":0})
         self.assertEqual(response.status_code,200,response.json)
-        self.assertTrue(response.json["path"].startswith("output/시공/검측서/"))
+        self.assertTrue(Path(response.json["path"]).as_posix().startswith("output/시공/검측서/"))
         row = self.client.get(f"/api/documents/{doc['id']}").json
         self.assertEqual(row["final_group"],"construction-inspection")
         self.assertEqual(row["final_code"],"")
@@ -207,7 +208,7 @@ class WorkflowTests(unittest.TestCase):
         _, doc=self.new_pdf()
         moved=self.post(f"/api/documents/{doc['id']}/approve",{"group_id":"letter-client","revision":0})
         self.assertEqual(moved.status_code,200,moved.json)
-        self.assertTrue(moved.json["path"].startswith("output/현장공문/발주처/"))
+        self.assertTrue(Path(moved.json["path"]).as_posix().startswith("output/현장공문/발주처/"))
         self.assertEqual(self.post("/api/group-folder",{"group_id":"letter-client","folder":"../outside"}).status_code,400)
 
     def test_manual_rename_move_history_undo_without_ocr(self):
@@ -220,7 +221,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(source.exists())
         state=self.client.get("/api/state").json
         self.assertEqual(state["documents"][0]["title"],target.stem)
-        self.assertEqual(state["history"][0]["source"],"input/scan001.pdf")
+        self.assertEqual(Path(state["history"][0]["source"]).as_posix(),"input/scan001.pdf")
         self.assertEqual(state["history"][0]["target"],moved.json["path"])
         # The workflow needs no OCR or model and survives reopening the DB.
         self.assertEqual(self.client.get(f"/api/documents/{doc['id']}").json["text"],"")
@@ -322,7 +323,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT folder FROM management_groups WHERE id='letter-client'").fetchone()[0],"output/현장공문/발주처")
         self.assertTrue(old.exists())
         backup=self.root/".cm-master"/"before-input-output.sqlite3"
-        with sqlite3.connect(backup) as db:
+        with closing(sqlite3.connect(backup)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],2)
 
     def test_v1_upgrade_preserves_file_locations_and_history(self):
@@ -330,7 +331,7 @@ class WorkflowTests(unittest.TestCase):
         old_root=Path(self.temp.name)/"old"
         (old_root/".cm-master").mkdir(parents=True)
         (old_root/"scan").mkdir()
-        with sqlite3.connect(old_root/".cm-master"/"data.sqlite3") as db:
+        with closing(sqlite3.connect(old_root/".cm-master"/"data.sqlite3")) as db, db:
             db.executescript("""
             CREATE TABLE catalog(code TEXT PRIMARY KEY,name TEXT,major TEXT,middle TEXT,box TEXT,manager TEXT,folder TEXT);
             CREATE TABLE documents(id INTEGER PRIMARY KEY,digest TEXT UNIQUE,original_path TEXT,current_path TEXT,

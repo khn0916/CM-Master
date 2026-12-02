@@ -13,3 +13,12 @@ scan/
 
 input/
 output/
+
+# Local environments and packaged executables
+.env.*
+!.env.example
+*.exe
+*.msi
+*.spec
+build/
+dist/

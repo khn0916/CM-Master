@@ -1,5 +1,5 @@
 """Workspace-scoped SQLite storage and verified, journalled file operations."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 import csv
@@ -68,7 +68,7 @@ def initialize(root, catalog_path, reset_reads=False):
         if version in (1, 2):
             backup_path = root / ".cm-master" / ("before-grouping.sqlite3" if version == 1 else "before-input-output.sqlite3")
             if not backup_path.exists():
-                with sqlite3.connect(backup_path) as backup_db:
+                with closing(sqlite3.connect(backup_path)) as backup_db:
                     db.backup(backup_db)
         db.executescript("""
         CREATE TABLE IF NOT EXISTS catalog(

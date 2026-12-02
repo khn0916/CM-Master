@@ -1,5 +1,13 @@
 # 변경 내역
 
+## 0.4.1 · 2026-12-02
+
+- localhost 개발 기준으로 실행 명령을 `python server.py` 하나로 통일
+- CMD·VBS·PYW 실행기와 pythonw 숨김 재실행 코드 제거
+- 앱 구성은 app.py, CLI·Waitress 실행은 server.py로 분리
+- Windows에서 SQLite 이전 버전 백업 연결을 즉시 닫도록 수정, 테스트 경로 비교를 OS 독립적으로 변경
+- GitHub CM-Master 저장소로 버전 관리, Vercel 연결은 이후 단계로 보류
+
 ## 0.4.0 · 2026-12-02
 
 - 현장문서 폴더를 소스·실행 파일·문서 작업의 기본 프로젝트 경로로 설정
