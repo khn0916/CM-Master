@@ -62,6 +62,42 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual(len(self.client.get("/api/state").json["history"]), 2)
 
+    def test_external_scan_folder_persists_and_undo_uses_original_folder(self):
+        incoming = Path(self.temp.name) / "복합기 PDF"
+        nested = incoming / "12월"
+        nested.mkdir(parents=True)
+        source = nested / "스캔.pdf"
+        with fitz.open() as pdf:
+            pdf.new_page().insert_text((40, 80), "품질관리", fontname="korea")
+            pdf.save(source)
+        self.assertEqual(self.post("/api/scan-source", {"path": str(self.root / "output")}).status_code, 400)
+        self.assertEqual(self.post("/api/scan-source", {"path": self.temp.name}).status_code, 400)
+        self.assertEqual(self.post("/api/scan-source", {"path": str(incoming)}).status_code, 200)
+        self.assertEqual(Path(create_app(self.root).test_client().get("/api/state").json["scan_source"]), incoming)
+        self.assertEqual(self.post("/api/scan").json["added"], 1)
+        self.assertEqual(Path(self.client.get("/api/inbox").json["root"]), incoming)
+        doc, = self.client.get("/api/state").json["documents"]
+        url = f"/api/documents/{doc['id']}"
+        self.assertEqual(self.client.get(url + "/page/1").status_code, 200)
+        moved = self.post(url + "/approve", {"group_id": "construction-inspection", "revision": 0})
+        self.assertEqual(moved.status_code, 200, moved.json)
+        output = self.root / moved.json["path"]
+        self.assertTrue(output.is_file())
+        self.assertFalse(source.exists())
+        self.assertEqual(self.post("/api/scan-source", {"path": ""}).status_code, 200)
+        self.assertEqual(self.client.get("/api/inbox").json["root"], "input")
+        event = self.client.get("/api/state").json["history"][0]["id"]
+        self.assertEqual(self.post(f"/api/history/{event}/undo").status_code, 200)
+        self.assertTrue(source.is_file())
+        self.assertFalse(output.exists())
+
+    def test_folder_picker_returns_selection_without_saving_it(self):
+        with patch("app.subprocess.run") as dialog:
+            dialog.return_value.returncode = 0
+            dialog.return_value.stdout = str(Path(self.temp.name))
+            self.assertEqual(self.post("/api/scan-source/pick").json["path"], str(Path(self.temp.name)))
+        self.assertEqual(Path(self.client.get("/api/state").json["scan_source"]), self.root / "input")
+
     def test_company_code_maps_exact_filename_and_body_to_output_folder(self):
         route = "/api/classification-rule"
         rule = {"code": "［A］ {02}（철근）", "folder": "output/품질/자재승인"}

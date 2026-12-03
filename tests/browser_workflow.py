@@ -123,6 +123,21 @@ def run():
                 page.get_by_role("button",name="이동 되돌리기",exact=True).click()
                 page.wait_for_function("document.querySelector('#pending-count').textContent === '3'")
                 assert (root/original).exists()
+                scanner_folder = Path(folder) / "복합기 스캔"
+                scanner_folder.mkdir()
+                with fitz.open() as pdf:
+                    pdf.new_page().insert_text((40, 80), "복합기 수신 문서", fontname="korea")
+                    pdf.save(scanner_folder / "새 스캔.pdf")
+                page.locator('nav a[data-tab="settings"]').click()
+                page.get_by_role("heading", name="설정", exact=True).wait_for()
+                assert page.locator("h1").evaluate("(node) => getComputedStyle(node).letterSpacing") == "normal"
+                page.get_by_label("스캔 PDF가 저장되는 폴더").fill(str(scanner_folder))
+                page.get_by_role("button", name="수신 폴더 저장").click()
+                page.wait_for_function("document.querySelector('#notice').textContent.includes('저장했습니다')")
+                page.locator('nav a[data-tab="inbox"]').click()
+                page.get_by_text("복합기 스캔", exact=True).wait_for()
+                page.get_by_role("button", name="새 스캔.pdf").click()
+                page.get_by_role("heading", name="새 스캔.pdf", exact=False).wait_for()
                 assert not errors,errors
                 browser.close()
                 print("PASS: folders, full PDF preview, manual choice, rename, preserved draft, desktop/mobile layout, move, next document, reload, history and undo")

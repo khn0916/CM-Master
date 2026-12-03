@@ -57,6 +57,66 @@ def output_path(root, relative):
     return path
 
 
+def scan_source(root, db):
+    row = db.execute("SELECT value FROM settings WHERE key='scan_source'").fetchone()
+    return Path(row[0]) if row else Path(root) / "input"
+
+
+def set_scan_source(root, db, value):
+    default = inside(root, "input")
+    if not value:
+        db.execute("DELETE FROM settings WHERE key='scan_source'")
+        return default
+    requested = Path(value).expanduser()
+    if not requested.is_absolute():
+        raise ValueError("스캔 PDF가 저장되는 폴더의 전체 경로를 입력하세요.")
+    source = requested.resolve()
+    if not source.is_dir():
+        raise ValueError("스캔 수신 폴더가 없거나 접근할 수 없습니다.")
+    if source == default:
+        db.execute("DELETE FROM settings WHERE key='scan_source'")
+        return default
+    for reserved in (inside(root, "output"), Path(root) / ".cm-master"):
+        if source.is_relative_to(reserved) or reserved.is_relative_to(source):
+            raise ValueError("output과 문서정보 저장 공간에 겹치지 않는 폴더를 선택하세요.")
+    db.execute("INSERT OR IGNORE INTO scan_sources(path) VALUES(?)", (str(source),))
+    db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('scan_source',?)", (str(source),))
+    return source
+
+
+def document_path(root, db, location):
+    path = Path(location)
+    if not path.is_absolute():
+        return inside(root, path)
+    resolved = path.resolve()
+    if resolved == path:
+        for row in db.execute("SELECT path FROM scan_sources"):
+            source = Path(row[0])
+            if resolved != source and resolved.is_relative_to(source) and source.is_dir():
+                return resolved
+    raise ValueError("등록된 스캔 폴더 안의 문서에만 접근할 수 있습니다.")
+
+
+def inbox_location(root, path):
+    return path.relative_to(root) if path.is_relative_to(root) else path
+
+
+def inbox_entries(source):
+    if not source.is_dir() or source != source.resolve():
+        raise ValueError("스캔 수신 폴더에 접근할 수 없습니다. 설정에서 확인하세요.")
+    def walk_error(error):
+        raise error
+    for directory, folders, files in os.walk(source, onerror=walk_error):
+        parent = Path(directory)
+        folders[:] = sorted(name for name in folders if (parent / name).resolve() == parent / name)
+        for name in folders:
+            yield parent / name, True
+        for name in sorted(files):
+            file = parent / name
+            if file.suffix.lower() == ".pdf" and file.resolve() == file and file.is_file():
+                yield file, False
+
+
 def initialize(root, catalog_path, reset_reads=False):
     root = Path(root).expanduser().resolve()
     (root / ".cm-master").mkdir(parents=True, exist_ok=True)
@@ -94,6 +154,7 @@ def initialize(root, catalog_path, reset_reads=False):
             id TEXT PRIMARY KEY, name TEXT NOT NULL, folder TEXT NOT NULL,
             box TEXT NOT NULL DEFAULT '', manager TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS scan_sources(path TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS classification_rules(
             code TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES management_groups(id));
         """)
@@ -149,14 +210,18 @@ def catalog(db):
 def discover(root):
     added, duplicates = 0, 0
     with LOCK, connection(root) as db:
-        for path in sorted((Path(root) / "input").rglob("*")):
-            if path.suffix.lower() != ".pdf" or not path.is_file():
+        source = scan_source(root, db)
+        for path, is_folder in inbox_entries(source):
+            if is_folder:
                 continue
-            relative = str(path.relative_to(root))
-            path = inside(root, relative)
-            before = path.stat()
-            file_digest = digest(path)
-            after = path.stat()
+            relative = str(inbox_location(root, path))
+            path = document_path(root, db, relative)
+            try:
+                before = path.stat()
+                file_digest = digest(path)
+                after = path.stat()
+            except FileNotFoundError:
+                continue
             if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                 continue
             existing = db.execute("SELECT id FROM documents WHERE digest=?", (file_digest,)).fetchone()
@@ -179,7 +244,8 @@ def discover(root):
 
 
 def finish_cleanup(root, db, history):
-    source, target = inside(root, history["source"]), inside(root, history["target"])
+    source = document_path(root, db, history["source"])
+    target = document_path(root, db, history["target"])
     row = db.execute("SELECT digest FROM documents WHERE id=?", (history["document_id"],)).fetchone()
     if not target.is_file() or digest(target) != row["digest"]:
         raise ValueError("이동한 사본을 확인할 수 없습니다. 원본을 보존했습니다.")
@@ -259,7 +325,7 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None, fil
             raise ValueError("판독 완료 후 승인하세요.")
         if db.execute("SELECT 1 FROM history WHERE document_id=? AND cleanup_pending=1", (document_id,)).fetchone():
             raise ValueError("이전 이동의 원본 정리가 남아 있습니다. 이동 기록에서 복구를 눌러주세요.")
-        source = inside(root, row["current_path"])
+        source = document_path(root, db, row["current_path"])
         if not source.is_file() or digest(source) != row["digest"]:
             raise ValueError("파일이 없어졌거나 변경됐습니다. 원본을 다시 확인하세요.")
         prior = None
@@ -270,7 +336,7 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None, fil
                 raise ValueError("해당 문서의 마지막 이동만 되돌릴 수 있습니다.")
             code = prior["previous_code"]
             group_id = prior["previous_group"]
-            target = inside(root, prior["source"])
+            target = document_path(root, db, prior["source"])
             if target.exists():
                 raise ValueError("이전 위치에 파일이 있어 되돌릴 수 없습니다.")
         else:
@@ -308,7 +374,7 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None, fil
                 os.fsync(output.fileno())
             if digest(target) != row["digest"] or digest(source) != row["digest"]:
                 raise ValueError("복사 검증에 실패했습니다. 원본을 보존합니다.")
-            target_relative = str(target.relative_to(root))
+            target_relative = prior["source"] if prior else str(target.relative_to(root))
             with db:
                 db.execute("""UPDATE documents SET current_path=?, final_code=?, final_group=?, status=?, dataset='none',
                               title=?,revision=revision+1 WHERE id=?""",

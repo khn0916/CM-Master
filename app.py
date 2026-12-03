@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import secrets
 import shutil
-from subprocess import TimeoutExpired
+import subprocess
+import sys
 import tempfile
+from threading import Lock
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
@@ -19,6 +21,22 @@ import classification_import
 
 BASE = Path(__file__).resolve().parent
 EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
+FOLDER_PICKER_LOCK = Lock()
+FOLDER_PICKER = """
+import sys
+import tkinter as tk
+from tkinter import filedialog
+
+window = tk.Tk()
+window.withdraw()
+window.attributes("-topmost", True)
+try:
+    selected = filedialog.askdirectory(parent=window, title="스캔 PDF 수신 폴더 선택",
+                                       initialdir=sys.argv[1], mustexist=True)
+    sys.stdout.buffer.write(selected.encode("utf-8"))
+finally:
+    window.destroy()
+"""
 
 
 def configured_suggestion(db, path, text):
@@ -81,6 +99,7 @@ def create_app(root, tesseract="", config_path=None):
             models = [dict(id=r["id"], created_at=r["created_at"], label_space=r["label_space"], metrics=json.loads(r["metrics"]))
                       for r in db.execute("SELECT * FROM models ORDER BY id DESC")]
             return jsonify(workspace=str(g.root), catalog=storage.catalog(db), documents=docs,
+                           scan_source=str(storage.scan_source(g.root, db)),
                            groups=[dict(r) for r in db.execute("SELECT * FROM management_groups ORDER BY CASE WHEN id LIKE 'legacy:%' THEN 1 ELSE 0 END,name")],
                            rules=[dict(r) for r in db.execute("SELECT * FROM classification_rules ORDER BY code")],
                            aliases={r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")},
@@ -117,27 +136,48 @@ def create_app(root, tesseract="", config_path=None):
     def scan():
         return jsonify(storage.discover(g.root))
 
+    @app.post("/api/scan-source")
+    def set_scan_source():
+        path = str(request.get_json().get("path", "")).strip()
+        with storage.LOCK, storage.connection(g.root) as db, db:
+            return jsonify(path=str(storage.set_scan_source(g.root, db, path)))
+
+    @app.post("/api/scan-source/pick")
+    def pick_scan_source():
+        if not FOLDER_PICKER_LOCK.acquire(blocking=False):
+            raise ValueError("이미 열린 폴더 선택 창을 먼저 확인하세요.")
+        try:
+            with storage.connection(g.root) as db:
+                source = storage.scan_source(g.root, db)
+            result = subprocess.run(
+                [sys.executable, "-c", FOLDER_PICKER, str(source if source.is_dir() else g.root)],
+                capture_output=True, encoding="utf-8", errors="replace", timeout=180,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+            if result.returncode:
+                raise ValueError("폴더 선택 창을 열지 못했습니다. 폴더 경로를 직접 입력하세요.")
+            return jsonify(path=result.stdout)
+        except subprocess.TimeoutExpired:
+            raise ValueError("폴더 선택 시간이 지났습니다. 다시 선택하거나 경로를 직접 입력하세요.") from None
+        finally:
+            FOLDER_PICKER_LOCK.release()
+
     @app.get("/api/inbox")
     def inbox():
-        root = g.root / "input"
-        entries = []
-        if root.resolve().is_relative_to(g.root) and not root.is_symlink():
-            for folder, directories, files in os.walk(root):
-                parent = Path(folder)
-                directories[:] = [name for name in directories
-                                  if (parent / name).resolve() == parent / name]
-                entries.extend(dict(path=(parent / name).relative_to(g.root).as_posix(), folder=True)
-                               for name in directories if (parent / name).is_dir())
-                entries.extend(dict(path=(parent / name).relative_to(g.root).as_posix(), folder=False)
-                               for name in files if Path(name).suffix.lower() == ".pdf"
-                               and not (parent / name).is_symlink())
-        return jsonify(entries=entries)
+        with storage.connection(g.root) as db:
+            source = storage.scan_source(g.root, db)
+        root_key = storage.inbox_location(g.root, source).as_posix()
+        try:
+            entries = [dict(path=storage.inbox_location(g.root, path).as_posix(), folder=is_folder)
+                       for path, is_folder in storage.inbox_entries(source)]
+        except (ValueError, OSError):
+            return jsonify(root=root_key, entries=[], error="스캔 수신 폴더에 접근할 수 없습니다. 설정에서 확인하세요.")
+        return jsonify(root=root_key, entries=entries)
 
     def read_document(root, document_id, ocr):
         try:
             with storage.connection(root) as db:
                 row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
-                source = storage.inside(root, row["current_path"])
+                source = storage.document_path(root, db, row["current_path"])
                 text, notices = read_snapshot(source, row["digest"], ocr)
                 suggestion, suggestion_group, reason = "", "", ""
                 if configured_suggestion(db, row["current_path"], text) is None:
@@ -182,7 +222,7 @@ def create_app(root, tesseract="", config_path=None):
                     result["suggestion_group"], result["reason"] = configured
                     result["suggestion"] = ""
             try:
-                with fitz.open(storage.inside(g.root, row["current_path"])) as pdf:
+                with fitz.open(storage.document_path(g.root, db, row["current_path"])) as pdf:
                     result["pages"] = len(pdf)
             except Exception:
                 result["pages"] = 1
@@ -194,7 +234,7 @@ def create_app(root, tesseract="", config_path=None):
             row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
             if row is None:
                 raise ValueError("문서를 찾을 수 없습니다.")
-            path = storage.inside(g.root, row["current_path"])
+            path = storage.document_path(g.root, db, row["current_path"])
             with fitz.open(path) as pdf:
                 if number < 1 or number > len(pdf):
                     raise ValueError("PDF의 페이지 범위 안에서 선택하세요.")
@@ -325,7 +365,7 @@ def create_app(root, tesseract="", config_path=None):
             upload.save(local)
             try:
                 rows, notices = classification_import.file_rows(local, app.config["TESSERACT"])
-            except TimeoutExpired:
+            except subprocess.TimeoutExpired:
                 raise ValueError("이미지 판독 시간이 초과됐습니다. 분류표를 나눠서 다시 읽으세요.") from None
             except (BadZipFile, ParseError, KeyError, IndexError, RuntimeError) as error:
                 raise ValueError("분류표를 읽을 수 없습니다. 파일 형식과 내용을 확인하세요.") from error
@@ -379,9 +419,11 @@ def create_app(root, tesseract="", config_path=None):
         if not relative or Path(relative).is_absolute() or split not in ("train", "test"):
             raise ValueError("작업 폴더 안의 자료 경로와 자료 용도를 지정하세요.")
         folder = storage.inside(g.root, relative)
-        if folder == g.root or folder.is_relative_to(storage.inside(g.root, "input")) or not folder.is_dir():
-            raise ValueError("작업 폴더 안에서 input과 별도의 기존 자료 폴더를 지정하세요.")
         with storage.connection(g.root) as db:
+            source = storage.scan_source(g.root, db)
+            if (folder == g.root or folder.is_relative_to(storage.inside(g.root, "input"))
+                    or folder.is_relative_to(source) or not folder.is_dir()):
+                raise ValueError("작업 폴더 안에서 스캔 수신 폴더와 별도의 기존 자료 폴더를 지정하세요.")
             if not db.execute("SELECT 1 FROM management_groups WHERE id=?", (group_id,)).fetchone():
                 raise ValueError("이 자료의 정답 분류를 선택하세요.")
             added, skipped, failures = 0, 0, []
@@ -410,7 +452,7 @@ def create_app(root, tesseract="", config_path=None):
                                    (file_digest, relative_path, relative_path, path.stem, text,
                                     group_id, split, storage.now(), " · ".join(notices)))
                     added += 1
-                except (OSError, ValueError, RuntimeError, TimeoutExpired) as error:
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                     failures.append(path.name + ": " + str(error))
         return jsonify(added=added, skipped=skipped, failures=failures)
 

@@ -5,6 +5,7 @@ const drafts = new Map();
 const openInputFolders = new Set(["input"]);
 let scannedInbox = false;
 let inboxOrder = [];
+let inboxRoot;
 let inputTreeWidth;
 let zoom = 100;
 const pathLabel = path => path.replaceAll("/", "\\");
@@ -89,8 +90,13 @@ async function refresh() {
 }
 async function inbox() {
   const version = refreshVersion;
-  const {entries} = await api("/api/inbox");
+  const {entries, root, error} = await api("/api/inbox");
   if (version !== refreshVersion || tab() !== "inbox") return;
+  if (inboxRoot !== root) {
+    openInputFolders.clear();
+    openInputFolders.add(root);
+    inboxRoot = root;
+  }
   const children = new Map();
   const byPath = new Map(state.documents.filter(d => d.status !== "approved")
     .map(d => [normalizedPath(d.current_path), d]));
@@ -109,7 +115,7 @@ async function inbox() {
       else if (byPath.has(entry.path)) pending.push(byPath.get(entry.path));
     }
   }
-  orderFiles("input");
+  orderFiles(root);
   inboxOrder = pending.map(doc => doc.id);
   const selected = pending.find(d => d.id === selectedId) || pending[0];
   if (selected?.id !== selectedId || (selected && !main.querySelector(".input-tree"))) {
@@ -137,11 +143,11 @@ async function inbox() {
   main.innerHTML = '<section class="explorer" aria-label="새 스캔 문서"><div class="explorer-body">' +
     '<aside id="input-tree" class="input-tree" aria-label="입력 폴더"><div class="pane-title">폴더 및 PDF' +
     '<button type="button" class="refresh-icon" data-action="scan" aria-label="새로고침" title="새로고침">↻</button></div>' +
-    '<div class="tree-scroll">' + tree("input") + '</div><div class="tree-status">' +
+    '<div class="tree-scroll">' + tree(root) + '</div><div class="tree-status">' +
     entries.filter(entry => !entry.folder).length + '개 PDF</div></aside>' +
     '<div class="tree-divider" role="separator" aria-label="폴더 목록 너비" aria-orientation="vertical" aria-controls="input-tree" tabindex="0"></div>' +
     '<section class="review-card" id="review">' + (!selected ?
-      empty("미리 볼 PDF가 없습니다", "input 폴더에 PDF를 넣고 새로고침을 누르세요.") : '') +
+      empty("미리 볼 PDF가 없습니다", esc(error || "스캔 수신 폴더에 PDF를 넣고 새로고침을 누르세요.")) : '') +
     '</section></div></section>';
   setupTreeDivider();
   main.querySelectorAll(".input-tree details").forEach(node => {
@@ -360,8 +366,13 @@ function learning() {
 }
 function settings() {
   main.innerHTML = header("설정","작업 폴더와 문자 인식 환경을 지정합니다.") + '<div class="simple-grid">' +
+    panel("스캔 PDF 수신 폴더", '<form id="scan-source-form">' +
+      field("스캔 PDF가 저장되는 폴더", input("path", state.scan_source, "비워 두면 기본 input 폴더를 사용합니다.")) +
+      '<p class="muted">복합기가 저장하는 폴더를 선택하세요. 기본 input 폴더로 돌아가려면 경로를 비우고 저장하세요.</p>' +
+      '<div class="actions">' + button("pick-scan-source", "폴더 찾아보기", false, 'type="button"') +
+      '<button class="primary">수신 폴더 저장</button></div></form>') +
     panel("작업 환경",'<form id="workspace-form">' + field("작업 폴더 전체 경로",input("path",state.workspace)) +
-      '<p class="muted">폴더 안에 input·output과 문서정보 저장 공간을 만듭니다. 작업 폴더를 바꾸면 해당 폴더의 목록을 엽니다.</p>' +
+      '<p class="muted">기본 수신 폴더(input), 분류 결과(output), 이동 기록을 보관할 위치입니다.</p>' +
       field("Tesseract 실행 파일 경로",input("tesseract",state.tesseract)) +
       field("발주처 기관명·부서명 (쉼표로 구분)",input("client_aliases",state.aliases.client_aliases || "")) +
       field("시공사 회사명 (쉼표로 구분)",input("contractor_aliases",state.aliases.contractor_aliases || "")) +
@@ -375,6 +386,15 @@ main.addEventListener("click", async e => {
   control.disabled = true;
   try {
     switch (control.dataset.action) {
+      case "pick-scan-source": {
+        const field = control.form.elements.path;
+        const result = await api("/api/scan-source/pick", {});
+        if (result.path && field.isConnected) {
+          field.value = result.path;
+          field.focus();
+        }
+        return;
+      }
       case "scan": {
         const r = await api("/api/scan",{});
         toast("새 문서 " + r.added + "건을 확인했습니다. 중복 내용 " + r.duplicates + "건은 건너뛰었습니다."); break;
@@ -462,6 +482,13 @@ main.addEventListener("submit", async e => {
   e.preventDefault();
   const form = e.target, values = Object.fromEntries(new FormData(form));
   try {
+    if (form.id === "scan-source-form") {
+      await api("/api/scan-source", values);
+      selectedId = null;
+      pageNumber = 1;
+      scannedInbox = false;
+      drafts.clear();
+    }
     if (form.id === "folder-form") await api("/api/group-folder",values);
     if (form.id === "rule-form") await api("/api/classification-rule",values);
     if (form.id === "classification-import-form") {
