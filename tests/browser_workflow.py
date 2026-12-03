@@ -27,7 +27,7 @@ def run():
                 pdf.save(root/"input"/f"scan00{number}.pdf")
         nested = root/"input"/"현장 A"
         nested.mkdir()
-        (root/"input"/"scan003.pdf").rename(nested/"scan003.pdf")
+        (root/"input"/"scan003.pdf").rename(nested/"[A]{02}(철근) scan003.pdf")
         server=make_server("127.0.0.1",0,app,threaded=True)
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
@@ -66,7 +66,7 @@ def run():
                 assert tree.bounding_box()["width"] == adjusted_width
                 assert page.locator('details[data-folder="input/현장 A"]').get_attribute("open") is None
                 page.locator('details[data-folder="input/현장 A"] summary').click()
-                page.get_by_role("button",name="scan003.pdf").click()
+                page.get_by_role("button",name="[A]{02}(철근) scan003.pdf").click()
                 page.wait_for_function("document.querySelector('.review-top h2')?.textContent.includes('scan003.pdf')")
                 assert page.locator("#final-group").input_value()=="", "Must begin with human choice"
                 original=page.locator(".review-top h2").inner_text().replace("\\", "/")
@@ -75,8 +75,13 @@ def run():
                 page.wait_for_function("document.querySelector('#notice').textContent.includes('새 폴더')")
                 assert (root/"output"/"공문"/"시공사").is_dir()
                 assert (root/"output"/"시공"/"검측서").is_dir()
+                page.locator('#rule-form input[name="code"]').fill("[A]{02}(철근)")
+                page.locator('#rule-form input[name="folder"]').fill("output/시공/검측서")
+                page.get_by_role("button", name="코드 저장").click()
+                page.get_by_role("button", name="연결 삭제").wait_for()
                 page.locator('nav a[data-tab="inbox"]').click()
-                page.locator("#final-group").select_option("construction-inspection")
+                page.get_by_role("button", name="추천 폴더 선택").click()
+                assert page.locator("#final-group").input_value() == "construction-inspection"
                 page.locator("#filename").fill("2026-12-02 1층 검측서")
                 page.get_by_role("button",name="다음 쪽",exact=True).click()
                 page.wait_for_function("document.querySelector('.page-nav').textContent.includes('2 / 5쪽')")

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+from subprocess import TimeoutExpired
 import tempfile
 
 import fitz
@@ -15,6 +16,23 @@ import storage
 
 BASE = Path(__file__).resolve().parent
 EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
+
+
+def configured_suggestion(db, path, text):
+    rules = dict(db.execute("SELECT code,group_id FROM classification_rules").fetchall())
+    return recognition.configured_suggestion(Path(path).name, text, rules)
+
+
+def read_snapshot(source, file_digest, ocr):
+    with tempfile.TemporaryDirectory(prefix="cm-read-") as folder:
+        snapshot = Path(folder) / "document.pdf"
+        shutil.copyfile(source, snapshot)
+        if storage.digest(snapshot) != file_digest:
+            raise ValueError("판독 전에 원본이 변경됐습니다.")
+        text, notices = recognition.read_text(snapshot, ocr)
+    if storage.digest(source) != file_digest:
+        raise ValueError("판독 중 원본이 변경됐습니다.")
+    return text, notices
 
 
 def create_app(root, tesseract="", config_path=None):
@@ -61,6 +79,7 @@ def create_app(root, tesseract="", config_path=None):
                       for r in db.execute("SELECT * FROM models ORDER BY id DESC")]
             return jsonify(workspace=str(g.root), catalog=storage.catalog(db), documents=docs,
                            groups=[dict(r) for r in db.execute("SELECT * FROM management_groups ORDER BY CASE WHEN id LIKE 'legacy:%' THEN 1 ELSE 0 END,name")],
+                           rules=[dict(r) for r in db.execute("SELECT * FROM classification_rules ORDER BY code")],
                            aliases={r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")},
                            history=history, models=models, tesseract=app.config["TESSERACT"])
 
@@ -116,18 +135,13 @@ def create_app(root, tesseract="", config_path=None):
             with storage.connection(root) as db:
                 row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
                 source = storage.inside(root, row["current_path"])
-                with tempfile.TemporaryDirectory(prefix="cm-read-") as folder:
-                    snapshot = Path(folder) / "document.pdf"
-                    shutil.copyfile(source, snapshot)
-                    if storage.digest(snapshot) != row["digest"]:
-                        raise ValueError("원본이 바뀌었습니다. 수신 폴더를 다시 확인하세요.")
-                    text, notices = recognition.read_text(snapshot, ocr)
-                if storage.digest(source) != row["digest"]:
-                    raise ValueError("판독 중 원본이 변경됐습니다.")
-                aliases = {r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")}
-                suggestion, suggestion_group, reason = recognition.suggest(
-                    text, storage.catalog(db), db.execute("SELECT * FROM models WHERE label_space='group' ORDER BY id DESC LIMIT 1").fetchone(),
-                    aliases.get("client_aliases",""),aliases.get("contractor_aliases",""))
+                text, notices = read_snapshot(source, row["digest"], ocr)
+                suggestion, suggestion_group, reason = "", "", ""
+                if configured_suggestion(db, row["current_path"], text) is None:
+                    aliases = {r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")}
+                    suggestion, suggestion_group, reason = recognition.suggest(
+                        text, storage.catalog(db), db.execute("SELECT * FROM models WHERE label_space='group' ORDER BY id DESC LIMIT 1").fetchone(),
+                        aliases.get("client_aliases",""),aliases.get("contractor_aliases",""))
                 with db:
                     db.execute("""UPDATE documents SET text=?,suggestion=?,suggestion_group=?,reason=?,status='pending',
                                   error=?,revision=revision+1 WHERE id=?""",
@@ -159,6 +173,11 @@ def create_app(root, tesseract="", config_path=None):
             if row is None:
                 raise ValueError("문서를 찾을 수 없습니다.")
             result = dict(row)
+            if row["status"] != "approved":
+                configured = configured_suggestion(db, row["current_path"], row["text"])
+                if configured:
+                    result["suggestion_group"], result["reason"] = configured
+                    result["suggestion"] = ""
             try:
                 with fitz.open(storage.inside(g.root, row["current_path"])) as pdf:
                     result["pages"] = len(pdf)
@@ -239,6 +258,28 @@ def create_app(root, tesseract="", config_path=None):
         with storage.connection(g.root) as db:
             return jsonify(folders=storage.folder_plan(g.root, db))
 
+    @app.post("/api/classification-rule")
+    def classification_rule():
+        data = request.get_json()
+        code = recognition.normalize_hierarchy(str(data.get("code", "")))
+        if not code:
+            raise ValueError("[대분류]{중분류}(소분류) 형식으로 입력하세요. 각 항목은 1~40자입니다.")
+        with storage.LOCK, storage.connection(g.root) as db, db:
+            if data.get("remove") is True:
+                db.execute("DELETE FROM classification_rules WHERE code=?", (code,))
+                return jsonify(ok=True)
+            folder = storage.output_path(g.root, str(data.get("folder", "")).strip())
+            relative = folder.relative_to(g.root)
+            group_id = next((r["id"] for r in db.execute("SELECT id,folder FROM management_groups ORDER BY id")
+                             if Path(r["folder"]) == relative), None)
+            if group_id is None:
+                group_id = "custom:" + secrets.token_hex(12)
+                db.execute("INSERT INTO management_groups(id,name,folder) VALUES(?,?,?)",
+                           (group_id, folder.name, relative.as_posix()))
+            db.execute("""INSERT INTO classification_rules(code,group_id) VALUES(?,?)
+                          ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id""", (code, group_id))
+        return jsonify(ok=True)
+
     @app.post("/api/folders/create")
     def create_folders():
         return jsonify(storage.create_classification_folders(g.root))
@@ -265,6 +306,50 @@ def create_app(root, tesseract="", config_path=None):
                 raise ValueError("OCR 내용이 있고 사람이 승인한 문서만 학습 자료로 지정할 수 있습니다.")
             db.execute("UPDATE documents SET dataset=? WHERE id=?", (data["split"], row["id"]))
         return jsonify(ok=True)
+
+    @app.post("/api/dataset/import-folder")
+    def import_training_folder():
+        data = request.get_json()
+        group_id = data.get("group_id")
+        split = data.get("split")
+        relative = str(data.get("path", "")).strip()
+        if not relative or Path(relative).is_absolute() or split not in ("train", "test"):
+            raise ValueError("작업 폴더 안의 자료 경로와 자료 용도를 지정하세요.")
+        folder = storage.inside(g.root, relative)
+        if folder == g.root or folder.is_relative_to(storage.inside(g.root, "input")) or not folder.is_dir():
+            raise ValueError("작업 폴더 안에서 input과 별도의 기존 자료 폴더를 지정하세요.")
+        with storage.connection(g.root) as db:
+            if not db.execute("SELECT 1 FROM management_groups WHERE id=?", (group_id,)).fetchone():
+                raise ValueError("이 자료의 정답 분류를 선택하세요.")
+            added, skipped, failures = 0, 0, []
+            for path in sorted(folder.iterdir()):
+                if path.suffix.lower() != ".pdf" or path.is_symlink() or not path.is_file():
+                    continue
+                relative_path = str(path.relative_to(g.root))
+                try:
+                    file_digest = storage.digest(path)
+                    check = "SELECT 1 FROM documents WHERE digest=? OR current_path=?"
+                    keys = (file_digest, relative_path)
+                    if db.execute(check, keys).fetchone():
+                        skipped += 1
+                        continue
+                    text, notices = read_snapshot(path, file_digest, app.config["TESSERACT"])
+                    if not recognition.normalized(text):
+                        failures.append(path.name + ": " + (" · ".join(notices) or "읽을 수 있는 글자가 없습니다."))
+                        continue
+                    with storage.LOCK, db:
+                        if db.execute(check, keys).fetchone():
+                            skipped += 1
+                            continue
+                        db.execute("""INSERT INTO documents(digest,original_path,current_path,title,text,
+                                      final_group,status,dataset,created_at,error)
+                                      VALUES(?,?,?,?,?,?,'approved',?,?,?)""",
+                                   (file_digest, relative_path, relative_path, path.stem, text,
+                                    group_id, split, storage.now(), " · ".join(notices)))
+                    added += 1
+                except (OSError, ValueError, RuntimeError, TimeoutExpired) as error:
+                    failures.append(path.name + ": " + str(error))
+        return jsonify(added=added, skipped=skipped, failures=failures)
 
     @app.post("/api/train")
     def train():

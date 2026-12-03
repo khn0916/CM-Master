@@ -94,6 +94,8 @@ def initialize(root, catalog_path, reset_reads=False):
             id TEXT PRIMARY KEY, name TEXT NOT NULL, folder TEXT NOT NULL,
             box TEXT NOT NULL DEFAULT '', manager TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS classification_rules(
+            code TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES management_groups(id));
         """)
         if not db.execute("SELECT 1 FROM catalog").fetchone():
             with open(catalog_path, encoding="utf-8-sig") as handle:

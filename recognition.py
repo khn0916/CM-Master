@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 import fitz
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -19,6 +20,35 @@ ALIASES = {
     "D-1-2": ("기술검토의견서",),
     "E-2-2": ("검측 요청서", "검측 결과 통보", "검측결과통보서"),
 }
+
+HIERARCHY = re.compile(r"\[([^\[\]{}()\r\n]{1,40})\][ \t]*\{([^\[\]{}()\r\n]{1,40})\}[ \t]*\(([^\[\]{}()\r\n]{1,40})\)")
+
+
+def hierarchy_code(match):
+    parts = [part.strip() for part in match.groups()]
+    return "[{}]{{{}}}({})".format(*parts) if all(parts) else ""
+
+
+def normalize_hierarchy(value):
+    match = HIERARCHY.fullmatch(unicodedata.normalize("NFKC", value).strip())
+    return hierarchy_code(match) if match else ""
+
+
+def configured_suggestion(filename, text, rules):
+    """Use full codes only, with the filename code at the beginning."""
+    first = HIERARCHY.match(unicodedata.normalize("NFKC", filename).lstrip())
+    matches = list(HIERARCHY.finditer(unicodedata.normalize("NFKC", text)))
+    if first:
+        matches.append(first)
+    codes = {code for match in matches if (code := hierarchy_code(match))}
+    if not codes:
+        return None
+    if len(codes) > 1:
+        return "", "서로 다른 계층 코드가 확인됐습니다. 저장 폴더를 직접 선택하세요."
+    code = codes.pop()
+    if code not in rules:
+        return "", code + " 코드가 등록되지 않았습니다. 저장 폴더를 직접 선택하세요."
+    return rules[code], "현장 분류코드 " + code + " 일치"
 
 
 def normalized(text):

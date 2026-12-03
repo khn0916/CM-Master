@@ -61,6 +61,60 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual(len(self.client.get("/api/state").json["history"]), 2)
 
+    def test_company_code_maps_exact_filename_and_body_to_output_folder(self):
+        route = "/api/classification-rule"
+        rule = {"code": "［A］ {02}（철근）", "folder": "output/품질/자재승인"}
+        self.assertEqual(self.post(route, rule).status_code, 200)
+        self.assertEqual(self.post(route, {"code": "[A]{02}(철근)", "folder": "../escape"}).status_code, 400)
+        self.assertEqual(self.post(route, {"code": "A", "folder": rule["folder"]}).status_code, 400)
+        path, doc = self.new_pdf("[A]{02}(철근) 검토.pdf")
+        url = f"/api/documents/{doc['id']}"
+        suggestion = self.client.get(url).json
+        group = suggestion["suggestion_group"]
+        self.assertIn("[A]{02}(철근)", suggestion["reason"])
+        self.assertTrue(path.exists())
+        self.assertEqual(recognition.configured_suggestion("스캔.pdf", "[A]{02}(철근)", {"[A]{02}(철근)": group})[0], group)
+        self.assertEqual(recognition.configured_suggestion(path.name, "[B]{02}(철근)", {"[A]{02}(철근)": group})[0], "")
+        self.assertEqual(recognition.configured_suggestion("[A]{02}(콘크리트) 제목.pdf", "", {"[A]{02}(철근)": group})[0], "")
+        moved = self.post(url + "/approve", {"group_id": group, "revision": 0})
+        self.assertEqual(moved.status_code, 200, moved.json)
+        self.assertTrue((self.root / rule["folder"] / path.name).is_file())
+
+    def test_existing_folder_supplies_local_training_examples_without_moving_pdfs(self):
+        texts = {
+            "construction-inspection": ("철근 배근 확인", "철근 간격 확인"),
+            "construction-details": ("슬리브 배관 도면", "슬리브 배관 위치"),
+        }
+        for group, examples in texts.items():
+            folder = self.root / group
+            folder.mkdir()
+            originals = {}
+            for index, sentence in enumerate(examples):
+                sample = folder / f"{index}.pdf"
+                with fitz.open() as document:
+                    document.new_page().insert_text((50, 80), sentence, fontname="korea")
+                    document.save(sample)
+                originals[sample] = storage.digest(sample)
+            data = {"group_id": group, "path": group, "split": "train"}
+            result = self.post("/api/dataset/import-folder", data)
+            self.assertEqual(result.json, {"added": 2, "skipped": 0, "failures": []})
+            self.assertEqual(self.post("/api/dataset/import-folder", data).json["skipped"], 2)
+            self.assertEqual({path: storage.digest(path) for path in originals}, originals)
+        model = self.post("/api/train")
+        self.assertEqual(model.status_code, 200, model.json)
+        self.assertEqual(model.json["train_count"], 4)
+        self.assertEqual(self.client.get("/api/state").json["history"], [])
+        _, unseen = self.new_pdf("코드 없는 스캔.pdf", "철근 배근 간격")
+        url = f"/api/documents/{unseen['id']}"
+        self.assertEqual(self.post(url + "/read").status_code, 200)
+        for _ in range(150):
+            suggestion = self.client.get(url).json
+            if suggestion["status"] == "pending":
+                break
+            time.sleep(.02)
+        self.assertEqual(suggestion["suggestion_group"], "construction-inspection", suggestion)
+        self.assertIn("모델", suggestion["reason"])
+
     def test_no_move_before_approval_and_stale_approval_rejected(self):
         path, doc = self.new_pdf()
         first = self.post(f"/api/documents/{doc['id']}/approve", {"code":"A-1-1","revision":0})

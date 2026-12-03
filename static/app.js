@@ -224,6 +224,13 @@ async function review() {
     (d.error ? '<div class="info warning">' + esc(d.error) + '</div>' : '') +
     (approved ? '<div class="info">저장 위치<br>' + esc(d.current_path) + '</div><p>관리 묶음: ' + esc(groupName(d.final_group)) + '</p><p class="muted">수정하려면 이동 기록에서 되돌린 뒤 다시 처리하세요.</p><a class="button" href="#history">이동 기록 열기</a>' :
     '<section class="workflow-stage"><h3>1. 저장 폴더 선택</h3>' +
+    '<div class="info"><strong>폴더 추천</strong><p>' +
+    esc(d.reason || '파일명에 등록된 코드가 있으면 추천합니다. 본문도 확인하려면 문자를 읽으세요.') +
+    '</p><div class="actions">' +
+    (d.suggestion_group ? button('use-suggestion','추천 폴더 선택') : '') +
+    button('read', d.status === 'reading' ? '문자 읽는 중…' : '앞 3쪽 문자 읽기', false, d.status === 'reading' ? 'disabled' : '') +
+    '</div>' + (d.suggestion_group ? '<p class="path">' +
+      esc(pathLabel(state.groups.find(item => item.id === d.suggestion_group)?.folder || "")) + '</p>' : '') + '</div>' +
     field('저장 폴더','<select id="final-group">' + groupOptions(draft.group) + '</select>') +
     '<details><summary>기존 분류번호 참고 (선택)</summary>' + field('세부분류','<select id="final-code">' + detailOptions(draft.group,draft.code) + '</select>') + '<p id="legacy-info" class="muted"></p></details>' +
     '<div id="classification-info">' + info(row) + '</div></section>' +
@@ -233,8 +240,8 @@ async function review() {
     '<p class="muted">.pdf는 자동으로 붙습니다. 같은 이름이 있으면 번호를 붙여 보존합니다.</p></section>' +
     '<section class="workflow-stage"><h3>3. 확인하고 이동</h3><dl class="move-summary"><dt>저장할 파일</dt><dd id="destination-preview"></dd></dl>' +
     '<div class="approval">' + button('approve','승인하고 이동 · 다음 문서',true) + '</div></section>' +
-    '<details class="future-tools"><summary>문자 읽기·추천 참고 (선택)</summary><p class="muted">문자 읽기 없이 직접 분류할 수 있습니다. 단어 점수 기반 자동 분류는 후속 단계입니다.</p>' + button('read',d.text ? '문자 다시 읽기' : '앞 3쪽 문자 읽기',false,d.status === 'reading' ? 'disabled' : '') + '<p class="muted">' + esc(d.reason || '추천은 참고용입니다.') + '</p><p>' + esc(groupName(d.suggestion_group)) + '</p>' +
-    field('인식한 문자','<textarea readonly rows="5">' + esc(d.text) + '</textarea>') + '</details>') + '</section></div>';
+    (d.text ? '<details class="future-tools"><summary>읽어낸 문자 보기</summary>' +
+      field('인식한 문자','<textarea readonly rows="5">' + esc(d.text) + '</textarea>') + '</details>' : '')) + '</section></div>';
   document.querySelector(".inspection").scrollTop = workflowScroll || 0;
   if (!approved) {
     const group = document.querySelector('#final-group');
@@ -288,6 +295,16 @@ async function folders() {
   const [result, plan] = await Promise.all([api("/api/folders?path=" + encodeURIComponent(path)),api("/api/folder-plan")]);
   if (path !== folderPath || tab() !== "folders") return;
   main.innerHTML = header("작업 폴더","기존 분류 규칙대로 폴더를 만들고 저장 위치를 관리합니다.",button("create-folders","분류 폴더 모두 만들기",true)) +
+    panel("현장 분류코드", '<p class="muted">기본 형태는 [대분류]{중분류}(소분류)입니다. 한글, 문자 또는 숫자를 각 칸에 넣을 수 있습니다. 같은 코드를 다시 저장하면 연결할 폴더가 바뀝니다.</p>' +
+      '<form id="rule-form">' +
+      field("분류코드", '<input name="code" placeholder="[A]{02}(철근)" required>') +
+      field("저장 폴더", '<input name="folder" placeholder="output/품질/자재승인" required>') +
+      '<button class="primary">코드 저장</button></form>' +
+      (state.rules.length ? '<div class="rows">' + state.rules.map(rule => {
+        const group = state.groups.find(item => item.id === rule.group_id);
+        return '<div class="folder-row"><span>' + esc(rule.code) + '<br>' + esc(pathLabel(group?.folder || "")) + '</span>' +
+          button("remove-rule", "연결 삭제", false, 'data-code="' + esc(rule.code) + '"') + '</div>';
+      }).join("") + '</div>' : '')) +
     panel("분류 폴더 구성",'<p class="muted">설정된 ' + plan.folders.length + '개 관리 묶음 · 생성 전 ' + plan.folders.filter(r => !r.exists).length + '개. 기존 폴더와 파일은 유지합니다.</p><details><summary>전체 폴더 규칙 보기</summary><div class="folder-plan">' + plan.folders.map(r => '<div><strong>' + esc(r.name) + '</strong><span>' + esc(r.folder) + '</span><small>' + (r.exists ? '준비됨' : '생성 전') + '</small></div>').join('') + '</div></details>') +
     panel("폴더 탐색",'<div class="actions">' + button("folder-root","작업 폴더 처음") + (folderPath ? button("folder-up","상위 폴더") : "") +
       '</div><p class="path">' + esc(result.path || state.workspace) + '</p><div class="rows">' + (result.entries.map(entry =>
@@ -303,7 +320,13 @@ function learning() {
   const docs = state.documents.filter(d => d.status === "approved");
   main.innerHTML = header("학습 자료","사람이 확인한 분류를 정답으로 쌓고, 평가용은 학습에서 제외합니다.",button("train","학습하고 평가하기",true)) +
     '<div class="counts"><div><span>학습용</span><strong>' + docs.filter(d => d.dataset === "train").length + '</strong></div><div><span>평가용</span><strong>' + docs.filter(d => d.dataset === "test").length + '</strong></div></div>' +
-    '<div class="info">준비하신 문서를 input에 복사해 읽고 승인한 뒤 용도를 지정하세요. 최소 2개 분류에 각각 학습 문서 2건 이상이 필요합니다. 같은 내용의 파일은 중복 등록되지 않습니다.</div>' +
+    panel("기존 자료 불러오기", '<p class="muted">선택한 폴더 바로 아래의 PDF를 읽습니다. 같은 분류의 자료가 모인 폴더를 지정하세요. PDF는 기존 위치에 둡니다.</p>' +
+      '<form id="training-folder-form">' +
+      field("작업 폴더 안의 자료 경로", '<input name="path" placeholder="output/품질/자재승인" required>') +
+      field("자료의 정답 분류", '<select name="group_id" required>' + groupOptions("") + '</select>') +
+      field("자료 용도", '<select name="split"><option value="train">학습용</option><option value="test">평가용</option></select>') +
+      '<button class="primary">PDF 읽고 등록하기</button></form><p id="training-folder-result" role="status"></p>') +
+    '<div class="info">새로 승인한 문서도 아래에서 용도를 지정할 수 있습니다. 최소 2개 분류에 각각 학습 문서 2건 이상이 필요합니다. 같은 내용의 파일은 중복 등록되지 않습니다.</div>' +
     panel("승인한 문서",docs.length ? docs.map(d =>
       '<div class="dataset-row"><div><strong>' + esc(d.title) + '</strong><small>' + esc(groupName(d.final_group)) +
       '</small></div><select aria-label="자료 용도" data-dataset="' + d.id + '">' +
@@ -357,6 +380,17 @@ main.addEventListener("click", async e => {
         return;
       }
       case "read": await api("/api/documents/" + selectedId + "/read",{}); toast("문자 읽기를 시작했습니다."); break;
+      case "use-suggestion": {
+        const group = document.querySelector("#final-group");
+        group.value = selectedDoc.suggestion_group;
+        group.dispatchEvent(new Event("change"));
+        group.focus();
+        return;
+      }
+      case "remove-rule":
+        await api("/api/classification-rule", {code: control.dataset.code, remove: true});
+        toast("코드 연결을 삭제했습니다.");
+        break;
       case "approve": {
         const draft=draftFor(selectedDoc);
         const approvedId = selectedDoc.id;
@@ -409,6 +443,34 @@ main.addEventListener("submit", async e => {
   const form = e.target, values = Object.fromEntries(new FormData(form));
   try {
     if (form.id === "folder-form") await api("/api/group-folder",values);
+    if (form.id === "rule-form") await api("/api/classification-rule",values);
+    if (form.id === "training-folder-form") {
+      const submit = form.querySelector("button");
+      submit.disabled = true;
+      document.querySelector("#training-folder-result").textContent = "이 PC에서 PDF를 읽는 중입니다…";
+      try {
+        const result = await api("/api/dataset/import-folder", values);
+        await refresh();
+        const report = document.querySelector("#training-folder-result");
+        if (report) {
+          report.textContent = "등록 " + result.added + "건 · 이미 등록 " + result.skipped +
+            "건 · 읽기 실패 " + result.failures.length + "건";
+          if (result.failures.length) {
+            const list = document.createElement("ul");
+            result.failures.forEach(failure => {
+              const item = document.createElement("li");
+              item.textContent = failure;
+              list.append(item);
+            });
+            report.after(list);
+          }
+        }
+      } finally {
+        submit.disabled = false;
+        if (submit.isConnected) document.querySelector("#training-folder-result").textContent = "";
+      }
+      return;
+    }
     if (form.id === "workspace-form") {
       await api("/api/workspace",values); selectedId = null; pageNumber = 1; folderPath = "";
       scannedInbox = false;
