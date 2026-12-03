@@ -2,6 +2,7 @@ const main = document.querySelector("#content");
 const token = document.querySelector('meta[name="csrf-token"]').content;
 let state, selectedId, selectedDoc, pageNumber = 1, folderPath = "", noticeTimer, refreshVersion = 0;
 const drafts = new Map();
+const automaticFiling = new Map();
 const openInputFolders = new Set(["input"]);
 let scannedInbox = false;
 let inboxOrder = [];
@@ -74,6 +75,18 @@ async function refresh() {
   const nextState = await api("/api/state");
   if (version !== refreshVersion) return;
   state = nextState;
+  for (const [id, workspace] of automaticFiling) {
+    if (workspace !== state.workspace) continue;
+    const doc = state.documents.find(item => item.id === id);
+    if (!doc || doc.status === "reading") continue;
+    automaticFiling.delete(id);
+    if (doc.status === "approved") {
+      drafts.delete(id);
+      toast(doc.error || "자동 이동 완료: " + pathLabel(normalizedPath(doc.current_path)));
+    } else {
+      toast(doc.reason || doc.error || "자동 이동하지 않았습니다. 문서를 확인하세요.", true);
+    }
+  }
   document.querySelector("#workspace").textContent = state.workspace;
   document.querySelector("#pending-count").textContent = state.documents.filter(d => d.status !== "approved").length;
   document.querySelectorAll("nav a").forEach(n => n.classList.toggle("active", n.dataset.tab === tab()));
@@ -253,7 +266,9 @@ async function review() {
     '</p><div class="actions">' +
     (d.suggestion_group ? button('use-suggestion','추천 폴더 선택') : '') +
     button('read', d.status === 'reading' ? '문자 읽는 중…' : '앞 3쪽 문자 읽기', false, d.status === 'reading' || !d.pages ? 'disabled' : '') +
-    '</div>' + (d.suggestion_group ? '<p class="path">' +
+    button('auto-file', '전체 읽고 자동 이동', true, d.status === 'reading' || !d.pages ? 'disabled' : '') +
+    '</div><p class="muted">자동 이동은 앞에서 끝까지 읽고 등록된 분류코드가 하나로 확인될 때 실행됩니다.</p>' +
+    (d.suggestion_group ? '<p class="path">' +
       esc(pathLabel(state.groups.find(item => item.id === d.suggestion_group)?.folder || "")) + '</p>' : '') + '</div>' +
     field('저장 폴더','<select id="final-group">' + groupOptions(draft.group) + '</select>') +
     '<details><summary>기존 분류번호 참고 (선택)</summary>' + field('세부분류','<select id="final-code">' + detailOptions(draft.group,draft.code) + '</select>') + '<p id="legacy-info" class="muted"></p></details>' +
@@ -437,6 +452,14 @@ main.addEventListener("click", async e => {
         return;
       }
       case "read": await api("/api/documents/" + selectedId + "/read",{}); toast("문자 읽기를 시작했습니다."); break;
+      case "auto-file": {
+        const id = selectedDoc.id;
+        const workspace = state.workspace;
+        await api("/api/documents/" + id + "/auto-file", {});
+        automaticFiling.set(id, workspace);
+        toast("전체 페이지를 읽어 저장 폴더를 확인합니다.");
+        break;
+      }
       case "use-suggestion": {
         const group = document.querySelector("#final-group");
         group.value = selectedDoc.suggestion_group;
@@ -512,7 +535,7 @@ main.addEventListener("submit", async e => {
       const preview = document.querySelector("#classification-preview");
       const submit = form.querySelector("button");
       submit.disabled = true;
-      preview.textContent = "이 PC에서 분류표를 읽는 중입니다…";
+      preview.textContent = "이 PC에서 분류표 전체를 읽는 중입니다…";
       try {
         showClassificationPreview(preview, await api("/api/classification-rule/preview", new FormData(form)));
       } catch (error) {
@@ -580,7 +603,8 @@ main.addEventListener("change", async e => {
 });
 window.addEventListener("hashchange",() => refresh().catch(e => toast(e.message,true)));
 setInterval(async () => {
-  if (state?.documents.some(d => d.status === "reading")) {
+  if (state?.documents.some(d => d.status === "reading") ||
+      [...automaticFiling.values()].includes(state?.workspace)) {
     try {await refresh();} catch (e) {toast(e.message,true);}
   }
 },2200);

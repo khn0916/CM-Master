@@ -341,15 +341,17 @@ def create_classification_folders(root):
         return dict(created=created, existing=sum(row["exists"] for row in plan), errors=errors)
 
 
-def transfer(root, document_id, code, revision, undo_id=None, group_id=None, filename=None):
+def transfer(root, document_id, code, revision, undo_id=None, group_id=None, filename=None, *, automatic_read=False):
     with LOCK, connection(root) as db:
         row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
         if row is None:
             raise ValueError("문서를 찾을 수 없습니다.")
         if row["revision"] != revision:
             raise ValueError("다른 화면에서 문서가 변경됐습니다. 다시 선택하세요.")
-        if row["status"] == "reading":
+        if row["status"] == "reading" and not automatic_read:
             raise ValueError("판독 완료 후 승인하세요.")
+        if automatic_read and row["status"] != "reading":
+            raise ValueError("자동 분류 작업이 이미 종료되었습니다.")
         if db.execute("SELECT 1 FROM history WHERE document_id=? AND cleanup_pending=1", (document_id,)).fetchone():
             raise ValueError("이전 이동의 원본 정리가 남아 있습니다. 이동 기록에서 복구를 눌러주세요.")
         source = document_path(root, db, row["current_path"])
@@ -409,7 +411,8 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None, fil
                 event = db.execute("""INSERT INTO history(document_id,action,source,target,previous_code,
                                       code,previous_status,created_at,previous_group,group_id) VALUES(?,?,?,?,?,?,?,?,?,?)""", (
                     document_id, "undo" if prior else "move", row["current_path"], target_relative,
-                    row["final_code"], code, row["status"], now(),row["final_group"],group_id))
+                    row["final_code"], code, "pending" if automatic_read else row["status"],
+                    now(), row["final_group"], group_id))
                 if prior:
                     db.execute("UPDATE history SET reversed=1 WHERE id=?", (prior["id"],))
         except Exception:

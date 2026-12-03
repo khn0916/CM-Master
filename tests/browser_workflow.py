@@ -145,6 +145,16 @@ def run():
                 page.get_by_role("heading", name="미리보기를 열 수 없습니다").wait_for()
                 assert page.get_by_role("link", name="원본 PDF 받기").is_visible()
                 assert page.locator(".tree-scroll").get_by_role("button", name="깨진 파일.pdf").count() == 0
+                with fitz.open() as pdf:
+                    for _ in range(10):
+                        pdf.new_page()
+                    pdf.new_page().insert_text((40, 80), "분류번호: [A]{02}(철근)", fontname="korea")
+                    pdf.save(scanner_folder / "자동 분류.pdf")
+                page.get_by_role("button", name="새로고침").click()
+                page.get_by_role("button", name="자동 분류.pdf").click()
+                page.get_by_role("button", name="전체 읽고 자동 이동").click()
+                page.wait_for_function("document.querySelector('#notice').textContent.includes('자동 이동 완료')")
+                assert (root / "output" / "시공" / "검측서" / "자동 분류.pdf").is_file()
                 assert not errors,errors
                 browser.close()
                 print("PASS: folders, full PDF preview, manual choice, rename, preserved draft, desktop/mobile layout, move, next document, reload, history and undo")

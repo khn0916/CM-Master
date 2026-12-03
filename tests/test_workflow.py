@@ -193,6 +193,58 @@ class WorkflowTests(unittest.TestCase):
         ocr.assert_called_once()
         self.assertEqual(result.json["rows"][0]["folder"], "output/시공/상세도")
 
+    def test_classification_import_reads_all_pdf_pages_and_keeps_all_mappings(self):
+        with fitz.open() as pdf:
+            for _ in range(11):
+                pdf.new_page()
+            pdf.new_page().insert_text((50, 80), "G12   output/Final")
+            body = pdf.tobytes()
+        route = "/api/classification-rule/preview"
+        result = self.client.post(route, data={"table": (BytesIO(body), "table.pdf")}, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.json)
+        self.assertEqual([(row["code"], row["folder"]) for row in result.json["rows"]],
+                         [("G12", "output/Final")])
+        table = "code,folder\n" + "".join(f"G{index},output/Company\n" for index in range(205))
+        result = self.client.post(route, data={"table": (BytesIO(table.encode()), "table.csv")}, headers=self.headers)
+        self.assertEqual(len(result.json["rows"]), 205)
+        self.assertEqual(self.post("/api/classification-rule/bulk", {"rows": result.json["rows"]}).status_code, 200)
+
+    def test_auto_filing_reads_late_codes_and_leaves_conflicts_in_inbox(self):
+        for code, folder in (("G12", "output/Late"), ("G01", "output/Early")):
+            rule = self.post("/api/classification-rule", {"code": code, "folder": folder})
+            self.assertEqual(rule.status_code, 200, rule.json)
+
+        for conflict in (False, True):
+            source = self.root / "input" / ("두 코드.pdf" if conflict else "한 코드.pdf")
+            with fitz.open() as pdf:
+                first = pdf.new_page()
+                first.insert_text((40, 80), "분류번호: G01" if conflict else "표지", fontname="korea")
+                for _ in range(10):
+                    pdf.new_page()
+                pdf.new_page().insert_text((40, 80), "분류번호: G12", fontname="korea")
+                pdf.save(source)
+            self.assertEqual(self.post("/api/scan").status_code, 200)
+            row = next(row for row in self.client.get("/api/state").json["documents"]
+                       if Path(row["current_path"]).name == source.name)
+            url = f"/api/documents/{row['id']}"
+            self.assertEqual(self.post(url + "/auto-file").status_code, 200)
+            for _ in range(150):
+                result = self.client.get(url).json
+                if result["status"] != "reading":
+                    break
+                time.sleep(.02)
+            self.assertIn("G12", result["text"])
+            self.assertEqual(result["status"], "pending" if conflict else "approved", result)
+            self.assertEqual(source.exists(), conflict)
+            if conflict:
+                self.assertIn("서로 다른", result["reason"])
+            else:
+                self.assertTrue((self.root / "output/Late" / source.name).exists())
+                event = self.client.get("/api/state").json["history"][0]["id"]
+                self.assertEqual(self.post(f"/api/history/{event}/undo").status_code, 200)
+                self.assertEqual(self.client.get(url).json["status"], "pending")
+                self.assertTrue(source.exists())
+
     def test_existing_folder_supplies_local_training_examples_without_moving_pdfs(self):
         texts = {
             "construction-inspection": ("철근 배근 확인", "철근 간격 확인"),

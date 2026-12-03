@@ -93,7 +93,7 @@ def read_table_image(page, tesseract):
     return result.stdout
 
 
-def read_text(path, tesseract=""):
+def read_text(path, tesseract="", *, full_document=False):
     executable = tesseract or shutil.which("tesseract")
     pages, notices = [], []
     languages_checked = False
@@ -101,10 +101,15 @@ def read_text(path, tesseract=""):
     with fitz.open(path) as pdf:
         if pdf.needs_pass:
             raise ValueError("암호가 걸린 PDF입니다.")
-        for index in range(min(3, len(pdf))):
+        for index in range(len(pdf) if full_document else min(3, len(pdf))):
             page = pdf[index]
             text = page.get_text("text")
-            needs_ocr = not normalized(text) or (page.get_images() and len(normalized(text)) < 100)
+            text_content = normalized(text)
+            has_images = bool(page.get_images())
+            if full_document and not text_content and not has_images and not page.get_drawings():
+                pages.append(text)
+                continue
+            needs_ocr = not text_content or (has_images and (full_document or len(text_content) < 100))
             if needs_ocr:
                 if executable and not languages_checked:
                     languages = subprocess.run([executable, "--list-langs"], capture_output=True,
@@ -128,6 +133,8 @@ def read_text(path, tesseract=""):
                             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
                         if result.returncode:
                             raise ValueError("한국어 OCR 실패. kor·eng 언어 데이터를 확인하세요. " + result.stderr[:200])
+                        if full_document and not normalized(text + result.stdout):
+                            notices.append(str(index + 1) + "쪽에서 글자를 확인하지 못했습니다.")
                         text = text + "\n" + result.stdout
             pages.append(text)
     if not pages:

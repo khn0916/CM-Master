@@ -44,13 +44,14 @@ def configured_suggestion(db, path, text):
     return recognition.configured_suggestion(Path(path).name, text, rules)
 
 
-def read_snapshot(source, file_digest, ocr):
+def read_snapshot(source, file_digest, ocr, *, full_document=False):
     with tempfile.TemporaryDirectory(prefix="cm-read-") as folder:
         snapshot = Path(folder) / "document.pdf"
         shutil.copyfile(source, snapshot)
         if storage.digest(snapshot) != file_digest:
             raise ValueError("판독 전에 원본이 변경됐습니다.")
-        text, notices = recognition.read_text(snapshot, ocr)
+        text, notices = (recognition.read_text(snapshot, ocr, full_document=True) if full_document
+                         else recognition.read_text(snapshot, ocr))
     if storage.digest(source) != file_digest:
         raise ValueError("판독 중 원본이 변경됐습니다.")
     return text, notices
@@ -173,24 +174,49 @@ def create_app(root, tesseract="", config_path=None):
             return jsonify(root=root_key, entries=[], error="스캔 수신 폴더에 접근할 수 없습니다. 설정에서 확인하세요.")
         return jsonify(root=root_key, entries=entries)
 
-    def read_document(root, document_id, ocr):
+    def read_document(root, document_id, ocr, auto_move=False):
         try:
             with storage.connection(root) as db:
                 row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
                 source = storage.document_path(root, db, row["current_path"])
-                text, notices = read_snapshot(source, row["digest"], ocr)
+                text, notices = read_snapshot(source, row["digest"], ocr, full_document=auto_move)
                 notice = " · ".join(notices)
                 read_problem = "" if recognition.normalized(text) else notice or "읽을 수 있는 글자를 찾지 못했습니다."
                 suggestion, suggestion_group, reason = "", "", ""
-                if configured_suggestion(db, row["current_path"], text) is None:
+                configured = configured_suggestion(db, row["current_path"], text)
+                if configured is None:
                     aliases = {r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")}
                     suggestion, suggestion_group, reason = recognition.suggest(
                         text, storage.catalog(db), db.execute("SELECT * FROM models WHERE label_space='group' ORDER BY id DESC LIMIT 1").fetchone(),
                         aliases.get("client_aliases",""),aliases.get("contractor_aliases",""))
-                with db:
-                    db.execute("""UPDATE documents SET text=?,suggestion=?,suggestion_group=?,reason=?,status='pending',
-                                  error=?,read_problem=?,revision=revision+1 WHERE id=?""",
-                               (text, suggestion, suggestion_group, reason, notice, read_problem, document_id))
+                with storage.LOCK:
+                    if auto_move:
+                        # Re-read the current rules so an edit during OCR cannot send the file to an old folder.
+                        configured = configured_suggestion(db, row["current_path"], text)
+                        if notices or not recognition.normalized(text):
+                            reason = "전체 내용을 확인하지 못해 자동 이동을 보류했습니다."
+                        elif configured is None:
+                            reason = "등록된 분류코드를 찾지 못해 자동 이동을 보류했습니다."
+                        else:
+                            reason = configured[1]
+                    moving = bool(auto_move and configured and configured[0] and not notices
+                                  and recognition.normalized(text))
+                    with db:
+                        db.execute("""UPDATE documents SET text=?,suggestion=?,suggestion_group=?,reason=?,status=?,
+                                      error=?,read_problem=?,revision=revision+1 WHERE id=?""",
+                                   (text, suggestion, suggestion_group, reason, "reading" if moving else "pending",
+                                    notice, read_problem, document_id))
+                    if moving:
+                        try:
+                            moved = storage.transfer(root, document_id, "", row["revision"] + 1,
+                                                     group_id=configured[0], automatic_read=True)
+                            if moved["warning"]:
+                                with db:
+                                    db.execute("UPDATE documents SET error=? WHERE id=?", (moved["warning"], document_id))
+                        except (ValueError, OSError) as error:
+                            with db:
+                                db.execute("UPDATE documents SET status='pending',reason=?,error=? WHERE id=?",
+                                           ("자동 이동을 완료하지 못했습니다.", str(error), document_id))
         except Exception as error:
             with storage.connection(root) as db, db:
                 message = str(error) or "문서를 읽지 못했습니다."
@@ -199,17 +225,29 @@ def create_app(root, tesseract="", config_path=None):
 
     @app.post("/api/documents/<int:document_id>/read")
     def read(document_id):
+        return start_read(document_id, auto_move=False)
+
+    @app.post("/api/documents/<int:document_id>/auto-file")
+    def auto_file(document_id):
+        return start_read(document_id, auto_move=True)
+
+    def start_read(document_id, auto_move):
         with storage.LOCK, storage.connection(g.root) as db:
             row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
             if row is None:
                 raise ValueError("문서를 찾을 수 없습니다.")
             if row["status"] == "reading":
+                if auto_move:
+                    raise ValueError("이 문서를 읽는 중입니다. 완료 후 다시 시도하세요.")
                 return jsonify(ok=True)
             if row["status"] == "approved":
                 raise ValueError("승인된 문서는 이동 기록과 학습 자료에서 확인하세요.")
             with db:
                 db.execute("UPDATE documents SET status='reading' WHERE id=?", (document_id,))
-            EXECUTOR.submit(read_document, g.root, document_id, app.config["TESSERACT"])
+            if auto_move:
+                EXECUTOR.submit(read_document, g.root, document_id, app.config["TESSERACT"], auto_move=True)
+            else:
+                EXECUTOR.submit(read_document, g.root, document_id, app.config["TESSERACT"])
         return jsonify(ok=True)
 
     @app.get("/api/documents/<int:document_id>")
@@ -326,8 +364,8 @@ def create_app(root, tesseract="", config_path=None):
         return folders
 
     def save_classification_rules(rows):
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
-            raise ValueError("저장할 코드 연결을 1~200개 지정하세요.")
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("저장할 코드 연결을 한 개 이상 지정하세요.")
         with storage.LOCK, storage.connection(g.root) as db, db:
             groups = {}
             for group in db.execute("SELECT id,folder FROM management_groups ORDER BY id"):

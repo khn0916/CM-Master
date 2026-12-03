@@ -108,9 +108,9 @@ def file_rows(path, tesseract):
     with fitz.open(path) as document:
         if document.needs_pass:
             raise ValueError("암호가 걸린 PDF입니다.")
-        if len(document) > 10:
-            notices.append("분류표는 앞 10쪽까지 읽었습니다.")
-        for page in document.pages(0, min(10, len(document))):
+        for page in document:
+            native_text = page.get_text(sort=True) if suffix == ".pdf" else ""
+            has_images = bool(page.get_images()) if suffix == ".pdf" else True
             if suffix == ".pdf":
                 tables = page.find_tables().tables
                 page_rows = [row for table in tables for row in table.extract()]
@@ -118,11 +118,15 @@ def file_rows(path, tesseract):
                 page_rows = []
             if page_rows:
                 rows.extend(page_rows)
-            elif suffix == ".pdf" and recognition.normalized(page.get_text()):
-                rows.extend(text_rows(page.get_text(sort=True)))
+            elif not has_images and recognition.normalized(native_text):
+                rows.extend(text_rows(native_text))
+            elif not has_images and not page.get_drawings():
+                continue
             else:
                 text = recognition.read_table_image(page, tesseract)
-                rows.extend(text_rows(text))
+                rows.extend(text_rows(text or native_text))
+                if not recognition.normalized(text):
+                    notices.append(f"{page.number + 1}쪽 이미지의 글자를 확인하지 못했습니다.")
                 used_ocr = True
     if used_ocr:
         notices.append("이미지에서 읽은 코드에는 오타가 있을 수 있습니다. 원본과 대조한 뒤 저장할 행을 선택하세요.")
@@ -178,4 +182,4 @@ def candidates(rows, folders):
     return [dict(code=code, folder=next(iter(entry["paths"])) if len(entry["paths"]) == 1 else "",
                  evidence=(("코드 확인: " + raw + " · ") if raw else "") +
                  " / ".join(sorted(entry["labels"]))[:250])
-            for (code, raw), entry in list(matches.items())[:200]]
+            for (code, raw), entry in matches.items()]
