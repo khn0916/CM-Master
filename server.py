@@ -28,14 +28,19 @@ def main():
     if language_data.is_dir():
         os.environ.setdefault("TESSDATA_PREFIX", str(language_data))
     app = create_app(root, config.get("tesseract", ""), config_path)
-    folders = storage.create_classification_folders(app.config["WORKSPACE"])
-    if folders["errors"]:
-        print("\n".join(folders["errors"]), flush=True)
+    try:
+        folders = storage.create_classification_folders(app.config["WORKSPACE"])
+        if folders["errors"]:
+            print("\n".join(folders["errors"]), flush=True)
+    except (ValueError, OSError) as error:
+        print("저장 폴더 확인 필요: " + str(error), flush=True)
     address = "http://127.0.0.1:" + str(args.port)
     print("CM Master 웹 서버", flush=True)
     print("접속 주소: " + address, flush=True)
     print("작업 폴더: " + str(app.config["WORKSPACE"]), flush=True)
-    print("입력: input / 분류 결과: output", flush=True)
+    with storage.connection(app.config["WORKSPACE"]) as db:
+        print("수신 폴더: " + str(storage.scan_source(app.config["WORKSPACE"], db)), flush=True)
+        print("저장 위치: " + str(storage.output_base(app.config["WORKSPACE"], db)), flush=True)
     print("종료: 이 터미널에서 Ctrl+C", flush=True)
     if args.open_browser:
         timer = threading.Timer(1.5, lambda: webbrowser.open(address))

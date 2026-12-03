@@ -131,6 +131,11 @@ def run():
                 page.locator('nav a[data-tab="settings"]').click()
                 page.get_by_role("heading", name="설정", exact=True).wait_for()
                 assert page.locator("h1").evaluate("(node) => getComputedStyle(node).letterSpacing") == "normal"
+                output_folder = Path(folder) / "분류 완료"
+                output_folder.mkdir()
+                page.get_by_label("분류한 PDF를 저장할 폴더").fill(str(output_folder))
+                page.get_by_role("button", name="저장 위치 적용").click()
+                page.wait_for_function("document.querySelector('#notice').textContent.includes('저장 위치를 적용했습니다')")
                 page.get_by_label("스캔 PDF가 저장되는 폴더").fill(str(scanner_folder))
                 page.get_by_role("button", name="수신 폴더 저장").click()
                 page.wait_for_function("document.querySelector('#notice').textContent.includes('저장했습니다')")
@@ -154,7 +159,7 @@ def run():
                 page.get_by_role("button", name="자동 분류.pdf").click()
                 page.get_by_role("button", name="전체 읽고 자동 이동").click()
                 page.wait_for_function("document.querySelector('#notice').textContent.includes('자동 이동 완료')")
-                assert (root / "output" / "시공" / "검측서" / "자동 분류.pdf").is_file()
+                assert (output_folder / "시공" / "검측서" / "자동 분류.pdf").is_file()
                 assert not errors,errors
                 browser.close()
                 print("PASS: folders, full PDF preview, manual choice, rename, preserved draft, desktop/mobile layout, move, next document, reload, history and undo")

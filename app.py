@@ -31,7 +31,7 @@ window = tk.Tk()
 window.withdraw()
 window.attributes("-topmost", True)
 try:
-    selected = filedialog.askdirectory(parent=window, title="스캔 PDF 수신 폴더 선택",
+    selected = filedialog.askdirectory(parent=window, title=sys.argv[2],
                                        initialdir=sys.argv[1], mustexist=True)
     sys.stdout.buffer.write(selected.encode("utf-8"))
 finally:
@@ -101,6 +101,7 @@ def create_app(root, tesseract="", config_path=None):
                       for r in db.execute("SELECT * FROM models ORDER BY id DESC")]
             return jsonify(workspace=str(g.root), catalog=storage.catalog(db), documents=docs,
                            scan_source=str(storage.scan_source(g.root, db)),
+                           output_base=str(storage.output_base(g.root, db)),
                            groups=[dict(r) for r in db.execute("SELECT * FROM management_groups ORDER BY CASE WHEN id LIKE 'legacy:%' THEN 1 ELSE 0 END,name")],
                            rules=[dict(r) for r in db.execute("SELECT * FROM classification_rules ORDER BY code")],
                            aliases={r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")},
@@ -143,15 +144,23 @@ def create_app(root, tesseract="", config_path=None):
         with storage.LOCK, storage.connection(g.root) as db, db:
             return jsonify(path=str(storage.set_scan_source(g.root, db, path)))
 
-    @app.post("/api/scan-source/pick")
-    def pick_scan_source():
+    @app.post("/api/output-base")
+    def set_output_base():
+        path = str(request.get_json().get("path", "")).strip()
+        with storage.LOCK, storage.connection(g.root) as db, db:
+            return jsonify(path=str(storage.set_output_base(g.root, db, path)))
+
+    @app.post("/api/scan-source/pick", defaults={"kind": "scan"})
+    @app.post("/api/output-base/pick", defaults={"kind": "output"})
+    def pick_folder(kind):
         if not FOLDER_PICKER_LOCK.acquire(blocking=False):
             raise ValueError("이미 열린 폴더 선택 창을 먼저 확인하세요.")
         try:
             with storage.connection(g.root) as db:
-                source = storage.scan_source(g.root, db)
+                source = storage.output_base(g.root, db) if kind == "output" else storage.scan_source(g.root, db)
+            title = "분류한 PDF 저장 위치 선택" if kind == "output" else "스캔 PDF 수신 폴더 선택"
             result = subprocess.run(
-                [sys.executable, "-c", FOLDER_PICKER, str(source if source.is_dir() else g.root)],
+                [sys.executable, "-c", FOLDER_PICKER, str(source if source.is_dir() else g.root), title],
                 capture_output=True, encoding="utf-8", errors="replace", timeout=180,
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
             if result.returncode:
@@ -318,8 +327,8 @@ def create_app(root, tesseract="", config_path=None):
         relative = data.get("folder", "").strip()
         if not relative or Path(relative).is_absolute():
             raise ValueError("작업 폴더 안의 상대 경로를 입력하세요.")
-        path = storage.output_path(g.root, relative)
         with storage.LOCK, storage.connection(g.root) as db, db:
+            path = storage.output_path(g.root, relative, db)
             if not db.execute("SELECT 1 FROM catalog WHERE code=?", (data.get("code"),)).fetchone():
                 raise ValueError("분류코드를 선택하세요.")
             path.mkdir(parents=True, exist_ok=True)
@@ -336,11 +345,11 @@ def create_app(root, tesseract="", config_path=None):
         relative=str(data.get("folder","")).strip()
         if not relative or Path(relative).is_absolute():
             raise ValueError("작업 폴더 안의 상대 경로를 입력하세요.")
-        path=storage.output_path(g.root,relative)
         box,manager=str(data.get("box","")).strip(),str(data.get("manager","")).strip()
         if len(box)>120 or len(manager)>120:
             raise ValueError("BOX·관리자는 120자 이내로 입력하세요.")
         with storage.LOCK,storage.connection(g.root) as db,db:
+            path = storage.output_path(g.root, relative, db)
             if not db.execute("SELECT 1 FROM management_groups WHERE id=?",(data.get("group_id"),)).fetchone():
                 raise ValueError("관리 묶음을 선택하세요.")
             path.mkdir(parents=True,exist_ok=True)
@@ -352,15 +361,15 @@ def create_app(root, tesseract="", config_path=None):
     def folder_plan():
         with storage.connection(g.root) as db:
             return jsonify(folders=storage.folder_plan(g.root, db),
-                           existing=sorted(existing_output_folders(g.root)))
+                           existing=sorted(existing_output_folders(g.root, db)))
 
-    def existing_output_folders(root):
+    def existing_output_folders(root, db):
         folders = set()
-        output = storage.inside(root, "output")
+        output = storage.output_path(root, "output", db, allow_base=True)
         for directory, names, _ in os.walk(output):
             parent = Path(directory)
             names[:] = [name for name in names if (parent / name).resolve() == parent / name]
-            folders.update((parent / name).relative_to(root).as_posix() for name in names)
+            folders.update((Path("output") / (parent / name).relative_to(output)).as_posix() for name in names)
         return folders
 
     def save_classification_rules(rows):
@@ -378,10 +387,10 @@ def create_app(root, tesseract="", config_path=None):
                 if not code or code in seen:
                     raise ValueError("올바른 분류코드를 중복 없이 입력하세요. 예: [A]{02}(철근), A-1-2, 품질, 1")
                 seen.add(code)
-                folder = storage.output_path(g.root, str(row.get("folder", "")).strip())
+                folder = storage.output_path(g.root, str(row.get("folder", "")).strip(), db)
                 if folder.exists() and not folder.is_dir():
                     raise ValueError("파일과 이름이 같은 저장 폴더는 지정할 수 없습니다.")
-                relative = folder.relative_to(g.root)
+                relative = Path("output") / folder.relative_to(storage.output_base(g.root, db))
                 group_id = groups.get(relative)
                 if group_id is None:
                     group_id = "custom:" + secrets.token_hex(12)
@@ -421,13 +430,14 @@ def create_app(root, tesseract="", config_path=None):
                 raise ValueError("이미지 판독 시간이 초과됐습니다. 분류표를 나눠서 다시 읽으세요.") from None
             except (BadZipFile, ParseError, KeyError, IndexError, RuntimeError) as error:
                 raise ValueError("분류표를 읽을 수 없습니다. 파일 형식과 내용을 확인하세요.") from error
-        folders = existing_output_folders(g.root)
         with storage.connection(g.root) as db:
+            folders = existing_output_folders(g.root, db)
             existing = dict(db.execute("""SELECT r.code,g.folder FROM classification_rules r
                                             JOIN management_groups g ON g.id=r.group_id""").fetchall())
             for row in db.execute("SELECT folder FROM management_groups"):
                 try:
-                    folders.add(storage.output_path(g.root, row["folder"]).relative_to(g.root).as_posix())
+                    path = storage.output_path(g.root, row["folder"], db)
+                    folders.add((Path("output") / path.relative_to(storage.output_base(g.root, db))).as_posix())
                 except ValueError:
                     continue
         candidates = classification_import.candidates(rows, folders)
@@ -442,13 +452,23 @@ def create_app(root, tesseract="", config_path=None):
     @app.get("/api/folders")
     def folders():
         relative = request.args.get("path", "")
-        path = g.root if not relative else storage.inside(g.root, relative)
+        with storage.connection(g.root) as db:
+            path, base = browsable_path(relative, db)
         if not path.is_dir():
             raise ValueError("폴더를 찾을 수 없습니다.")
-        entries = [dict(name=p.name, path=str(p.relative_to(g.root)), is_dir=p.is_dir())
+        entries = [dict(name=p.name, path=str(Path(relative) / p.name),
+                        document_path=str(storage.inbox_location(g.root, p)), is_dir=p.is_dir())
                    for p in sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name))
-                   if p.name != ".cm-master" and p.resolve().is_relative_to(g.root)]
+                   if p.name != ".cm-master" and p.resolve().is_relative_to(base)]
         return jsonify(path=relative, entries=entries)
+
+    def browsable_path(relative, db):
+        parts = Path(relative).parts
+        if parts and parts[0] == "output":
+            return storage.output_path(g.root, relative, db, allow_base=True), storage.output_base(g.root, db)
+        if Path(relative).is_absolute():
+            raise ValueError("작업 폴더 안의 상대 경로를 사용하세요.")
+        return storage.inside(g.root, relative), g.root
 
     @app.post("/api/dataset")
     def dataset():
@@ -470,8 +490,8 @@ def create_app(root, tesseract="", config_path=None):
         relative = str(data.get("path", "")).strip()
         if not relative or Path(relative).is_absolute() or split not in ("train", "test"):
             raise ValueError("작업 폴더 안의 자료 경로와 자료 용도를 지정하세요.")
-        folder = storage.inside(g.root, relative)
         with storage.connection(g.root) as db:
+            folder, _ = browsable_path(relative, db)
             source = storage.scan_source(g.root, db)
             if (folder == g.root or folder.is_relative_to(storage.inside(g.root, "input"))
                     or folder.is_relative_to(source) or not folder.is_dir()):
@@ -482,7 +502,7 @@ def create_app(root, tesseract="", config_path=None):
             for path in sorted(folder.iterdir()):
                 if path.suffix.lower() != ".pdf" or path.is_symlink() or not path.is_file():
                     continue
-                relative_path = str(path.relative_to(g.root))
+                relative_path = str(storage.inbox_location(g.root, path))
                 try:
                     file_digest = storage.digest(path)
                     check = "SELECT 1 FROM documents WHERE digest=? OR current_path=?"

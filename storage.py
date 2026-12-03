@@ -49,15 +49,43 @@ def connection(root):
         db.close()
 
 
-def output_path(root, relative):
-    """Only classification folders under output may receive documents."""
-    if Path(relative).is_absolute():
-        raise ValueError("output 안의 상대 경로를 입력하세요.")
-    path = inside(root, relative)
-    output = inside(root, "output")
-    if path == output or not path.is_relative_to(output):
+def output_base(root, db):
+    row = db.execute("SELECT value FROM settings WHERE key='output_base'").fetchone()
+    return Path(row[0]) if row else inside(root, "output")
+
+
+def output_path(root, relative, db, *, allow_base=False):
+    """Resolve the logical output path under the workspace's chosen destination."""
+    key = Path(relative)
+    if key.anchor or not key.parts or Path(key.parts[0]) != Path("output") or ".." in key.parts:
         raise ValueError("분류 저장 위치는 output 폴더 안에 지정하세요.")
+    if len(key.parts) == 1 and not allow_base:
+        raise ValueError("분류 저장 위치는 output 폴더 안에 지정하세요.")
+    base = output_base(root, db)
+    if not base.is_dir() or base != base.resolve():
+        raise ValueError("저장 위치에 접근할 수 없습니다. 설정에서 확인하세요.")
+    path = base.joinpath(*key.parts[1:])
+    if path != path.resolve():
+        raise ValueError("저장 위치에는 연결 폴더를 사용할 수 없습니다.")
     return path
+
+
+def set_output_base(root, db, value):
+    default = inside(root, "output")
+    path = Path(value).expanduser() if value else default
+    if not path.is_absolute() or not path.is_dir():
+        raise ValueError("이미 있는 저장 폴더의 전체 경로를 선택하세요.")
+    base = path.resolve()
+    scan_folders = [Path(row[0]) for row in db.execute("SELECT path FROM scan_sources")]
+    for reserved in [inside(root, "input"), Path(root) / ".cm-master", *scan_folders]:
+        if base.is_relative_to(reserved) or reserved.is_relative_to(base):
+            raise ValueError("스캔 수신 폴더와 문서정보 저장 공간에 겹치지 않는 위치를 고르세요.")
+    if base == default:
+        db.execute("DELETE FROM settings WHERE key='output_base'")
+    else:
+        db.execute("INSERT OR IGNORE INTO output_locations(path) VALUES(?)", (str(base),))
+        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('output_base',?)", (str(base),))
+    return base
 
 
 def scan_source(root, db):
@@ -79,7 +107,8 @@ def set_scan_source(root, db, value):
     if source == default:
         db.execute("DELETE FROM settings WHERE key='scan_source'")
         return default
-    for reserved in (inside(root, "output"), Path(root) / ".cm-master"):
+    stored_outputs = [Path(row[0]) for row in db.execute("SELECT path FROM output_locations")]
+    for reserved in (inside(root, "output"), Path(root) / ".cm-master", *stored_outputs):
         if source.is_relative_to(reserved) or reserved.is_relative_to(source):
             raise ValueError("output과 문서정보 저장 공간에 겹치지 않는 폴더를 선택하세요.")
     db.execute("INSERT OR IGNORE INTO scan_sources(path) VALUES(?)", (str(source),))
@@ -93,11 +122,11 @@ def document_path(root, db, location):
         return inside(root, path)
     resolved = path.resolve()
     if resolved == path:
-        for row in db.execute("SELECT path FROM scan_sources"):
+        for row in db.execute("SELECT path FROM scan_sources UNION SELECT path FROM output_locations"):
             source = Path(row[0])
             if resolved != source and resolved.is_relative_to(source) and source.is_dir():
                 return resolved
-    raise ValueError("등록된 스캔 폴더 안의 문서에만 접근할 수 있습니다.")
+    raise ValueError("등록된 수신 또는 저장 폴더 안의 문서에만 접근할 수 있습니다.")
 
 
 def inbox_location(root, path):
@@ -158,6 +187,7 @@ def initialize(root, catalog_path, reset_reads=False):
             box TEXT NOT NULL DEFAULT '', manager TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS scan_sources(path TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS output_locations(path TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS classification_rules(
             code TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES management_groups(id));
         """)
@@ -198,7 +228,7 @@ def initialize(root, catalog_path, reset_reads=False):
                 for row in db.execute("SELECT " + key + ",folder FROM " + table).fetchall():
                     old = row["folder"].replace("\\", "/")
                     relative = old if old.startswith("output/") else "output/" + old
-                    output_path(root, relative)
+                    output_path(root, relative, db)
                     db.execute("UPDATE " + table + " SET folder=? WHERE " + key + "=?", (relative, row[key]))
         db.execute("PRAGMA user_version=3")
         if reset_reads:
@@ -320,7 +350,7 @@ def pdf_filename(value):
 def folder_plan(root, db):
     result = []
     for row in db.execute("SELECT * FROM management_groups ORDER BY name"):
-        path = output_path(root, row["folder"])
+        path = output_path(root, row["folder"], db)
         if path.exists() and not path.is_dir():
             raise ValueError("분류 경로에 파일이 있습니다: " + row["folder"])
         result.append(dict(id=row["id"], name=row["name"], folder=row["folder"], exists=path.is_dir()))
@@ -333,7 +363,7 @@ def create_classification_folders(root):
         created, errors = [], []
         for row in plan:
             try:
-                output_path(root, row["folder"]).mkdir(parents=True, exist_ok=True)
+                output_path(root, row["folder"], db).mkdir(parents=True, exist_ok=True)
                 if not row["exists"]:
                     created.append(row["folder"])
             except OSError:
@@ -378,7 +408,7 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None, fil
             if code and (category is None or category["group_id"] != group_id):
                 raise ValueError("세부분류와 관리 묶음이 맞지 않습니다.")
             name = pdf_filename(filename) if filename is not None else source.name
-            directory = output_path(root, group["folder"])
+            directory = output_path(root, group["folder"], db)
             if directory == source.parent:
                 raise ValueError("이미 해당 폴더에 있습니다.")
             directory.mkdir(parents=True, exist_ok=True)
@@ -403,7 +433,7 @@ def transfer(root, document_id, code, revision, undo_id=None, group_id=None, fil
                 os.fsync(output.fileno())
             if digest(target) != row["digest"] or digest(source) != row["digest"]:
                 raise ValueError("복사 검증에 실패했습니다. 원본을 보존합니다.")
-            target_relative = prior["source"] if prior else str(target.relative_to(root))
+            target_relative = prior["source"] if prior else str(inbox_location(root, target))
             with db:
                 db.execute("""UPDATE documents SET current_path=?, final_code=?, final_group=?, status=?, dataset='none',
                               title=?,revision=revision+1 WHERE id=?""",

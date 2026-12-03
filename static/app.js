@@ -11,6 +11,15 @@ let inputTreeWidth;
 let zoom = 100;
 const pathLabel = path => path.replaceAll("/", "\\");
 const normalizedPath = path => path.replaceAll("\\", "/");
+function outputLabel(path) {
+  const relative = normalizedPath(path);
+  const base = normalizedPath(state.output_base);
+  if ((relative === "output" || relative.startsWith("output/")) &&
+      base !== normalizedPath(state.workspace) + "/output") {
+    return pathLabel(base.replace(/\/$/, "") + relative.slice("output".length));
+  }
+  return pathLabel(relative);
+}
 const fileName = path => normalizedPath(path).split("/").pop();
 const fileOrder = new Intl.Collator("ko", {numeric:true, sensitivity:"base"});
 function draftFor(doc) {
@@ -233,7 +242,7 @@ function setupTreeDivider() {
   });
 }
 function info(row) {
-  return field("이동할 폴더",'<div class="path">' + esc(row?.folder || "분류 선택 후 표시됩니다.") + '</div>') +
+  return field("이동할 폴더",'<div class="path">' + esc(row ? outputLabel(row.folder) : "분류 선택 후 표시됩니다.") + '</div>') +
     '<p class="muted">보관 BOX ' + esc(row?.box || "—") + ' · 관리자 ' + esc(row?.manager || "—") + '</p>';
 }
 async function review() {
@@ -269,7 +278,7 @@ async function review() {
     button('auto-file', '전체 읽고 자동 이동', true, d.status === 'reading' || !d.pages ? 'disabled' : '') +
     '</div><p class="muted">자동 이동은 앞에서 끝까지 읽고 등록된 분류코드가 하나로 확인될 때 실행됩니다.</p>' +
     (d.suggestion_group ? '<p class="path">' +
-      esc(pathLabel(state.groups.find(item => item.id === d.suggestion_group)?.folder || "")) + '</p>' : '') + '</div>' +
+      esc(outputLabel(state.groups.find(item => item.id === d.suggestion_group)?.folder || "")) + '</p>' : '') + '</div>' +
     field('저장 폴더','<select id="final-group">' + groupOptions(draft.group) + '</select>') +
     '<details><summary>기존 분류번호 참고 (선택)</summary>' + field('세부분류','<select id="final-code">' + detailOptions(draft.group,draft.code) + '</select>') + '<p id="legacy-info" class="muted"></p></details>' +
     '<div id="classification-info">' + info(row) + '</div></section>' +
@@ -291,7 +300,7 @@ async function review() {
       const entered = draft.filename.trim();
       const filename = entered.toLowerCase().endsWith(".pdf") ? entered : entered + ".pdf";
       document.querySelector("#destination-preview").textContent = folder && entered
-        ? pathLabel(folder + "/" + filename) : "저장 폴더와 파일 이름을 확인하세요.";
+        ? outputLabel(folder + "/" + filename) : "저장 폴더와 파일 이름을 확인하세요.";
       document.querySelector('[data-action="approve"]').disabled = !folder || !entered || d.status === "reading";
     }
     function showLegacy() {
@@ -354,10 +363,10 @@ async function folders() {
         .map(folder => '<option value="' + esc(folder) + '"></option>').join("") + '</datalist>') +
     panel("분류 폴더 구성",'<p class="muted">설정된 ' + plan.folders.length + '개 관리 묶음 · 생성 전 ' + plan.folders.filter(r => !r.exists).length + '개. 기존 폴더와 파일은 유지합니다.</p><details><summary>전체 폴더 규칙 보기</summary><div class="folder-plan">' + plan.folders.map(r => '<div><strong>' + esc(r.name) + '</strong><span>' + esc(r.folder) + '</span><small>' + (r.exists ? '준비됨' : '생성 전') + '</small></div>').join('') + '</div></details>') +
     panel("폴더 탐색",'<div class="actions">' + button("folder-root","작업 폴더 처음") + (folderPath ? button("folder-up","상위 폴더") : "") +
-      '</div><p class="path">' + esc(result.path || state.workspace) + '</p><div class="rows">' + (result.entries.map(entry =>
+      '</div><p class="path">' + esc(outputLabel(result.path || state.workspace)) + '</p><div class="rows">' + (result.entries.map(entry =>
         '<div class="folder-row"><span>' + (entry.is_dir ? "폴더　" : "파일　") + esc(entry.name) + '</span>' +
         (entry.is_dir ? button("folder-open","폴더 열기",false,'data-path="' + esc(entry.path) + '"') :
-          (state.documents.some(d => d.current_path === entry.path) ? '<a class="button" href="#document/' + state.documents.find(d => d.current_path === entry.path).id + '">문서 확인</a>' : "")) + '</div>').join("") || '<p class="muted">비어 있는 폴더입니다.</p>') + '</div>') +
+          (state.documents.some(d => d.current_path === entry.document_path) ? '<a class="button" href="#document/' + state.documents.find(d => d.current_path === entry.document_path).id + '">문서 확인</a>' : "")) + '</div>').join("") || '<p class="muted">비어 있는 폴더입니다.</p>') + '</div>') +
     panel("관리 묶음별 저장 위치 바꾸기",'<p class="muted">다음 승인부터 적용됩니다. 이미 이동한 문서는 이동 기록에서 되돌린 뒤 다시 승인하세요.</p><form id="folder-form">' +
       field("관리 묶음",'<select name="group_id" required>' + groupOptions("") + '</select>') +
       field("output 안의 상대 경로 (output/으로 시작)",input("folder","","예: output/안전관리/정기교육")) +
@@ -397,12 +406,17 @@ function learning() {
       '<p class="muted">아직 학습한 모델이 없습니다. 현재 추천은 문서명 일치 기준입니다.</p>');
 }
 function settings() {
-  main.innerHTML = header("설정","작업 폴더와 문자 인식 환경을 지정합니다.") + '<div class="simple-grid">' +
+  main.innerHTML = header("설정","문서를 받을 곳과 저장할 곳을 지정합니다.") + '<div class="simple-grid"><div>' +
     panel("스캔 PDF 수신 폴더", '<form id="scan-source-form">' +
       field("스캔 PDF가 저장되는 폴더", input("path", state.scan_source, "비워 두면 기본 input 폴더를 사용합니다.")) +
       '<p class="muted">복합기가 저장하는 폴더를 선택하세요. 기본 input 폴더로 돌아가려면 경로를 비우고 저장하세요.</p>' +
       '<div class="actions">' + button("pick-scan-source", "폴더 찾아보기", false, 'type="button"') +
       '<button class="primary">수신 폴더 저장</button></div></form>') +
+    panel("분류한 PDF 저장 위치", '<form id="output-base-form">' +
+      field("분류한 PDF를 저장할 폴더", input("path", state.output_base, "비워 두면 기본 output 폴더를 사용합니다.")) +
+      '<p class="muted">선택한 폴더 아래에 기존 분류 구조대로 저장합니다. 기본 output으로 돌아가려면 경로를 비우고 저장하세요.</p>' +
+      '<div class="actions">' + button("pick-output-base", "폴더 찾아보기", false, 'type="button"') +
+      '<button class="primary">저장 위치 적용</button></div></form>') +
     panel("작업 환경",'<form id="workspace-form">' + field("작업 폴더 전체 경로",input("path",state.workspace)) +
       '<p class="muted">기본 수신 폴더(input), 분류 결과(output), 이동 기록을 보관할 위치입니다.</p>' +
       field("Tesseract 실행 파일 경로",input("tesseract",state.tesseract)) +
@@ -410,7 +424,7 @@ function settings() {
       field("시공사 회사명 (쉼표로 구분)",input("contractor_aliases",state.aliases.contractor_aliases || "")) +
       '<p class="muted">공문의 수신·발신란과 대조합니다. 두 상대방이 함께 판독되면 직접 선택합니다.</p>' +
       '<p class="muted">이미지 스캔은 Tesseract와 kor·eng 언어 데이터가 필요합니다. 문자 인식은 이 PC에서 실행됩니다.</p><button class="primary">작업 환경 저장</button></form>') +
-    panel("문서정보 백업",'<p>인식한 문자, 승인한 분류, 이동 기록, 학습 자료와 모델 버전 정보를 저장합니다.</p><p class="muted">PDF 원본은 작업 폴더 전체를 별도로 백업하세요.</p><a class="button" href="/api/backup">문서정보 백업 받기</a>') + '</div>';
+    '</div>' + panel("문서정보 백업",'<p>인식한 문자, 승인한 분류, 이동 기록, 학습 자료와 모델 버전 정보를 저장합니다.</p><p class="muted">PDF 원본은 작업 폴더 전체를 별도로 백업하세요.</p><a class="button" href="/api/backup">문서정보 백업 받기</a>') + '</div>';
 }
 main.addEventListener("click", async e => {
   const control = e.target.closest("[data-action]");
@@ -418,9 +432,11 @@ main.addEventListener("click", async e => {
   control.disabled = true;
   try {
     switch (control.dataset.action) {
-      case "pick-scan-source": {
+      case "pick-scan-source":
+      case "pick-output-base": {
         const field = control.form.elements.path;
-        const result = await api("/api/scan-source/pick", {});
+        const endpoint = control.dataset.action === "pick-output-base" ? "/api/output-base/pick" : "/api/scan-source/pick";
+        const result = await api(endpoint, {});
         if (result.path && field.isConnected) {
           field.value = result.path;
           field.focus();
@@ -522,6 +538,13 @@ main.addEventListener("submit", async e => {
   e.preventDefault();
   const form = e.target, values = Object.fromEntries(new FormData(form));
   try {
+    if (form.id === "output-base-form") {
+      await api("/api/output-base", values);
+      folderPath = "";
+      toast("저장 위치를 적용했습니다.");
+      await refresh();
+      return;
+    }
     if (form.id === "scan-source-form") {
       await api("/api/scan-source", values);
       selectedId = null;

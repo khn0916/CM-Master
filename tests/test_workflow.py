@@ -98,6 +98,31 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.post("/api/scan-source/pick").json["path"], str(Path(self.temp.name)))
         self.assertEqual(Path(self.client.get("/api/state").json["scan_source"]), self.root / "input")
 
+    def test_separate_output_base_applies_only_to_future_moves_and_preserves_undo(self):
+        destination = Path(self.temp.name) / "분류완료"
+        destination.mkdir()
+        self.assertEqual(self.post("/api/output-base", {"path": str(self.root / "input")}).status_code, 400)
+        self.assertEqual(self.post("/api/output-base", {"path": str(destination)}).status_code, 200)
+        self.assertEqual(Path(create_app(self.root).test_client().get("/api/state").json["output_base"]), destination)
+        source, doc = self.new_pdf("저장경로.pdf")
+        url = f"/api/documents/{doc['id']}"
+        moved = self.post(url + "/approve", {"group_id": "construction-inspection", "revision": 0})
+        self.assertEqual(moved.status_code, 200, moved.json)
+        target = destination / "시공/검측서" / source.name
+        self.assertEqual(Path(moved.json["path"]), target)
+        self.assertTrue(target.is_file())
+        self.assertEqual(self.client.get(url + "/page/1").status_code, 200)
+        view = self.client.get("/api/folders", query_string={"path": "output/시공/검측서"})
+        self.assertEqual(Path(view.json["entries"][0]["document_path"]), target)
+        self.assertEqual(self.post("/api/output-base", {"path": ""}).status_code, 200)
+        self.assertTrue(target.is_file())
+        self.assertFalse((self.root / "output/시공/검측서" / source.name).exists())
+        self.assertEqual(self.client.get(url + "/page/1").status_code, 200)
+        event = self.client.get("/api/state").json["history"][0]["id"]
+        self.assertEqual(self.post(f"/api/history/{event}/undo").status_code, 200)
+        self.assertTrue(source.is_file())
+        self.assertFalse(target.exists())
+
     def test_unreadable_pdf_is_listed_and_original_can_be_downloaded(self):
         source = self.root / "input" / "깨진.pdf"
         content = b"%PDF-1.7\nInvalid PDF"
