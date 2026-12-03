@@ -179,6 +179,8 @@ def create_app(root, tesseract="", config_path=None):
                 row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
                 source = storage.document_path(root, db, row["current_path"])
                 text, notices = read_snapshot(source, row["digest"], ocr)
+                notice = " · ".join(notices)
+                read_problem = "" if recognition.normalized(text) else notice or "읽을 수 있는 글자를 찾지 못했습니다."
                 suggestion, suggestion_group, reason = "", "", ""
                 if configured_suggestion(db, row["current_path"], text) is None:
                     aliases = {r["key"]:r["value"] for r in db.execute("SELECT * FROM settings")}
@@ -187,12 +189,13 @@ def create_app(root, tesseract="", config_path=None):
                         aliases.get("client_aliases",""),aliases.get("contractor_aliases",""))
                 with db:
                     db.execute("""UPDATE documents SET text=?,suggestion=?,suggestion_group=?,reason=?,status='pending',
-                                  error=?,revision=revision+1 WHERE id=?""",
-                               (text, suggestion,suggestion_group,reason, " · ".join(notices), document_id))
+                                  error=?,read_problem=?,revision=revision+1 WHERE id=?""",
+                               (text, suggestion, suggestion_group, reason, notice, read_problem, document_id))
         except Exception as error:
             with storage.connection(root) as db, db:
-                db.execute("UPDATE documents SET status='pending',error=?,revision=revision+1 WHERE id=?",
-                           (str(error), document_id))
+                message = str(error) or "문서를 읽지 못했습니다."
+                db.execute("""UPDATE documents SET status='pending',error=?,read_problem=?,revision=revision+1
+                              WHERE id=?""", (message, message, document_id))
 
     @app.post("/api/documents/<int:document_id>/read")
     def read(document_id):
@@ -221,12 +224,23 @@ def create_app(root, tesseract="", config_path=None):
                 if configured:
                     result["suggestion_group"], result["reason"] = configured
                     result["suggestion"] = ""
-            try:
-                with fitz.open(storage.document_path(g.root, db, row["current_path"])) as pdf:
-                    result["pages"] = len(pdf)
-            except Exception:
-                result["pages"] = 1
+            source = storage.document_path(g.root, db, row["current_path"])
+            result["pages"], result["preview_problem"] = storage.pdf_preview(source)
             return jsonify(result)
+
+    @app.get("/api/documents/<int:document_id>/original")
+    def original_document(document_id):
+        with storage.connection(g.root) as db:
+            row = db.execute("SELECT current_path,digest FROM documents WHERE id=?", (document_id,)).fetchone()
+            if row is None:
+                raise ValueError("문서를 찾을 수 없습니다.")
+            source = storage.document_path(g.root, db, row["current_path"])
+            if not source.is_file() or storage.digest(source) != row["digest"]:
+                raise ValueError("원본이 변경됐습니다. 수신 폴더를 새로고침하세요.")
+            response = send_file(source, as_attachment=True, download_name=source.name,
+                                 mimetype="application/pdf", max_age=0)
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
 
     @app.get("/api/documents/<int:document_id>/page/<int:number>")
     def page(document_id, number):

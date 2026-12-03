@@ -138,6 +138,13 @@ def run():
                 page.get_by_text("복합기 스캔", exact=True).wait_for()
                 page.get_by_role("button", name="새 스캔.pdf").click()
                 page.get_by_role("heading", name="새 스캔.pdf", exact=False).wait_for()
+                (scanner_folder / "깨진 파일.pdf").write_bytes(b"%PDF-1.7\nInvalid PDF")
+                page.get_by_role("button", name="새로고침").click()
+                unreadable = page.get_by_role("region", name="인식 불가", exact=False)
+                unreadable.get_by_role("button", name="깨진 파일.pdf").click()
+                page.get_by_role("heading", name="미리보기를 열 수 없습니다").wait_for()
+                assert page.get_by_role("link", name="원본 PDF 받기").is_visible()
+                assert page.locator(".tree-scroll").get_by_role("button", name="깨진 파일.pdf").count() == 0
                 assert not errors,errors
                 browser.close()
                 print("PASS: folders, full PDF preview, manual choice, rename, preserved draft, desktop/mobile layout, move, next document, reload, history and undo")

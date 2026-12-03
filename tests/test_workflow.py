@@ -98,6 +98,43 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.post("/api/scan-source/pick").json["path"], str(Path(self.temp.name)))
         self.assertEqual(Path(self.client.get("/api/state").json["scan_source"]), self.root / "input")
 
+    def test_unreadable_pdf_is_listed_and_original_can_be_downloaded(self):
+        source = self.root / "input" / "깨진.pdf"
+        content = b"%PDF-1.7\nInvalid PDF"
+        source.write_bytes(content)
+        self.assertEqual(self.post("/api/scan").json["added"], 1)
+        doc, = self.client.get("/api/state").json["documents"]
+        self.assertIn("열 수 없습니다", doc["read_problem"])
+        url = f"/api/documents/{doc['id']}"
+        self.assertEqual(self.client.get(url).json["pages"], 0)
+        original = self.client.get(url + "/original")
+        self.assertEqual(original.status_code, 200)
+        self.assertTrue(original.headers["Content-Disposition"].startswith("attachment"))
+        self.assertEqual(original.data, content)
+        original.close()
+        source.write_bytes(content + b" changed")
+        self.assertEqual(self.client.get(url + "/original").status_code, 400)
+
+    def test_text_recognition_failure_is_reported_without_blocking_pdf_preview(self):
+        _, doc = self.new_pdf()
+        url = f"/api/documents/{doc['id']}"
+
+        def read_and_wait(text, notices):
+            with patch("recognition.read_text", return_value=(text, notices)):
+                self.assertEqual(self.post(url + "/read").status_code, 200)
+                for _ in range(150):
+                    state = self.client.get(url).json
+                    if state["status"] == "pending":
+                        return state
+                    time.sleep(.02)
+                self.fail("PDF recognition did not finish")
+
+        failed = read_and_wait("", ["OCR 실패"])
+        self.assertEqual(failed["read_problem"], "OCR 실패")
+        self.assertEqual(failed["pages"], 1)
+        self.assertEqual(self.client.get(url + "/page/1").status_code, 200)
+        self.assertEqual(read_and_wait("판독 성공", [])["read_problem"], "")
+
     def test_company_code_maps_exact_filename_and_body_to_output_folder(self):
         route = "/api/classification-rule"
         rule = {"code": "［A］ {02}（철근）", "folder": "output/품질/자재승인"}

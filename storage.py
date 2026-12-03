@@ -9,6 +9,9 @@ import os
 import re
 import sqlite3
 import threading
+
+import fitz
+
 from grouping import GROUPS, default_group
 
 LOCK = threading.RLock()
@@ -167,7 +170,8 @@ def initialize(root, catalog_path, reset_reads=False):
                         "분류문서/" + code.split("-")[0] + "/" + code + " " + row["문서명"]))
         additions = {
             "catalog": [("group_id", "TEXT NOT NULL DEFAULT ''")],
-            "documents": [("suggestion_group", "TEXT NOT NULL DEFAULT ''"), ("final_group", "TEXT NOT NULL DEFAULT ''")],
+            "documents": [("suggestion_group", "TEXT NOT NULL DEFAULT ''"), ("final_group", "TEXT NOT NULL DEFAULT ''"),
+                          ("read_problem", "TEXT")],
             "history": [("previous_group", "TEXT NOT NULL DEFAULT ''"), ("group_id", "TEXT NOT NULL DEFAULT ''")],
             "models": [("label_space", "TEXT NOT NULL DEFAULT 'legacy'")],
         }
@@ -207,6 +211,21 @@ def catalog(db):
     return [dict(row) for row in db.execute("SELECT * FROM catalog ORDER BY code")]
 
 
+def pdf_preview(path):
+    try:
+        with fitz.open(path) as pdf:
+            if not pdf.is_pdf:
+                return 0, "PDF 형식이 아닙니다."
+            if pdf.needs_pass:
+                return 0, "암호가 걸린 PDF입니다."
+            if not len(pdf):
+                return 0, "페이지가 없는 PDF입니다."
+            pdf.load_page(0)
+            return len(pdf), ""
+    except (OSError, RuntimeError, ValueError):
+        return 0, "PDF를 열 수 없습니다. 원본 파일을 확인하세요."
+
+
 def discover(root):
     added, duplicates = 0, 0
     with LOCK, connection(root) as db:
@@ -224,20 +243,28 @@ def discover(root):
                 continue
             if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                 continue
-            existing = db.execute("SELECT id FROM documents WHERE digest=?", (file_digest,)).fetchone()
+            existing = db.execute("""SELECT id,current_path,status,read_problem,
+                                      CASE WHEN text='' THEN error ELSE '' END AS previous_read_error
+                                      FROM documents WHERE digest=?""", (file_digest,)).fetchone()
             if existing:
-                duplicates += 1
+                if Path(existing["current_path"]) != Path(relative):
+                    duplicates += 1
+                elif existing["status"] == "pending" and existing["read_problem"] is None:
+                    _, problem = pdf_preview(path)
+                    db.execute("UPDATE documents SET read_problem=? WHERE id=?",
+                               (problem or existing["previous_read_error"], existing["id"]))
                 continue
             previous = db.execute("SELECT id,status FROM documents WHERE current_path=? ORDER BY id DESC LIMIT 1", (relative,)).fetchone()
             if previous and previous["status"] == "reading":
                 continue
+            _, problem = pdf_preview(path)
             if previous and previous["status"] == "pending":
                 db.execute("""UPDATE documents SET digest=?,title=?,text='',suggestion='',suggestion_group='',reason='',error='',
-                              dataset='none',revision=revision+1 WHERE id=?""",
-                           (file_digest, path.stem, previous["id"]))
+                              read_problem=?,dataset='none',revision=revision+1 WHERE id=?""",
+                           (file_digest, path.stem, problem, previous["id"]))
             else:
-                db.execute("""INSERT INTO documents(digest,original_path,current_path,title,created_at)
-                              VALUES(?,?,?,?,?)""", (file_digest, relative, relative, path.stem, now()))
+                db.execute("""INSERT INTO documents(digest,original_path,current_path,title,created_at,read_problem)
+                              VALUES(?,?,?,?,?,?)""", (file_digest, relative, relative, path.stem, now(), problem))
             added += 1
         db.commit()
     return {"added": added, "duplicates": duplicates}

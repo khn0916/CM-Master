@@ -27,7 +27,13 @@ main{padding:26px;min-width:0;max-width:1800px;width:100%;margin:0 auto}h1{font-
 .pane-title, .tree-status { padding: 9px 12px; font-size: .8rem; background: #f1f5fa; }
 .pane-title { border-bottom: 1px solid var(--tree-line); font-weight: 650; }
 .tree-status { border-top: 1px solid var(--tree-line); color: #52697c; }
-.tree-scroll { overflow: auto; max-height: 76vh; flex: 1; padding: 4px; }
+.tree-scroll { overflow: auto; min-height: 0; max-height: 76vh; flex: 1; padding: 4px; }
+.unreadable-pane { flex-shrink: 0; min-width: 0; border-top: 1px solid #ededed; padding: 8px 7px; }
+.unreadable-pane h2 { display: flex; justify-content: space-between; gap: 6px; font-size: .8rem; margin: 0; padding: 0 4px; }
+.unreadable-pane h2 span, .unreadable-pane p { color: var(--muted); }
+.unreadable-pane p { margin: 5px 4px 0; font-size: .76rem; }
+.unreadable-list { max-height: 145px; overflow: auto; margin-top: 4px; }
+#original-access[hidden] { display: none; }
 .tree-scroll summary, .tree-file { display: flex; align-items: center; gap: 7px; text-align: left; width: 100%; min-height: 32px; padding: 4px; border: 1px solid transparent; border-radius: 3px; background: transparent; font-size: .83rem; }
 .tree-scroll summary::-webkit-details-marker { display: none; }
 .tree-scroll summary::before { content: '▸'; color: #43596f; }
@@ -83,6 +89,7 @@ header nav a.active { background: #dedede; color: #242424; font-weight: 750; }
 .approval .primary:hover:not(:disabled) { background: #444; border-color: #444; }
 .approval .primary:disabled { background: #e2e2e2; border-color: #c9c9c9; color: #555; opacity: 1; cursor: not-allowed; }
 @media (min-width: 981px) {
+  .input-tree { max-height: max(350px, calc(100dvh - 125px)); }
   .explorer .pdf-view, .explorer .inspection { height: max(350px, calc(100dvh - 200px)); }
   .explorer .pdf-scroll { flex: 1; height: auto; min-height: 0; }
   .explorer .inspection { overflow-y: auto; }

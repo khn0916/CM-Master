@@ -116,8 +116,11 @@ async function inbox() {
     }
   }
   orderFiles(root);
-  inboxOrder = pending.map(doc => doc.id);
-  const selected = pending.find(d => d.id === selectedId) || pending[0];
+  const unreadable = pending.filter(doc => doc.read_problem);
+  const ready = pending.filter(doc => !doc.read_problem);
+  const queue = [...ready, ...unreadable];
+  inboxOrder = queue.map(doc => doc.id);
+  const selected = queue.find(d => d.id === selectedId) || queue[0];
   if (selected?.id !== selectedId || (selected && !main.querySelector(".input-tree"))) {
     pageNumber = 1;
     const parts = selected ? normalizedPath(selected.current_path).split("/").slice(0, -1) : [];
@@ -125,6 +128,14 @@ async function inbox() {
   }
   selectedId = selected?.id;
   document.querySelector("#pending-count").textContent = pending.length;
+  function fileButton(path, doc, description) {
+    const active = !!doc && doc.id === selectedId;
+    return '<button class="tree-file' + (active ? ' selected' : '') + '" title="' +
+      esc(description) + '"' +
+      (doc ? ' data-action="select" data-id="' + doc.id + '" aria-pressed="' + active + '"' : ' disabled') +
+      '><span class="pdf-icon" aria-hidden="true">PDF</span><span class="tree-label">' +
+      esc(fileName(path)) + '</span></button>';
+  }
   function tree(folder) {
     return '<details data-folder="' + esc(folder) + '"' + (openInputFolders.has(folder) ? " open" : "") +
       '><summary title="' + esc(pathLabel(folder)) + '"><span class="folder-icon" aria-hidden="true"></span>' +
@@ -132,18 +143,19 @@ async function inbox() {
       (children.get(folder) || []).map(entry => {
         if (entry.folder) return tree(entry.path);
         const doc = byPath.get(entry.path);
-        const active = !!doc && doc.id === selectedId;
-        return '<button class="tree-file' + (active ? ' selected' : '') + '" title="' +
-          esc(doc ? pathLabel(entry.path) : "중복 또는 아직 등록되지 않은 PDF") + '"' +
-          (doc ? ' data-action="select" data-id="' + doc.id + '" aria-pressed="' + active + '"' : ' disabled') +
-          '><span class="pdf-icon" aria-hidden="true">PDF</span><span class="tree-label">' +
-          esc(fileName(entry.path)) + '</span></button>';
+        return doc?.read_problem ? "" :
+          fileButton(entry.path, doc, doc ? pathLabel(entry.path) : "중복 또는 아직 등록되지 않은 PDF");
       }).join("") + '</div></details>';
   }
   main.innerHTML = '<section class="explorer" aria-label="새 스캔 문서"><div class="explorer-body">' +
     '<aside id="input-tree" class="input-tree" aria-label="입력 폴더"><div class="pane-title">폴더 및 PDF' +
     '<button type="button" class="refresh-icon" data-action="scan" aria-label="새로고침" title="새로고침">↻</button></div>' +
-    '<div class="tree-scroll">' + tree(root) + '</div><div class="tree-status">' +
+    '<div class="tree-scroll">' + tree(root) + '</div>' +
+    '<section class="unreadable-pane" aria-labelledby="unreadable-title">' +
+    '<h2 id="unreadable-title">인식 불가 <span>' + unreadable.length + '</span></h2>' +
+    (unreadable.length ? '<div class="unreadable-list">' + unreadable.map(doc =>
+      fileButton(doc.current_path, doc, pathLabel(normalizedPath(doc.current_path)) + "\n" + doc.read_problem)).join("") + '</div>' :
+      '<p>확인할 파일 없음</p>') + '</section><div class="tree-status">' +
     entries.filter(entry => !entry.folder).length + '개 PDF</div></aside>' +
     '<div class="tree-divider" role="separator" aria-label="폴더 목록 너비" aria-orientation="vertical" aria-controls="input-tree" tabindex="0"></div>' +
     '<section class="review-card" id="review">' + (!selected ?
@@ -220,23 +232,27 @@ async function review() {
   pageNumber = Math.min(pageNumber, Math.max(1, d.pages || 1));
   const draft = draftFor(d), approved = d.status === "approved";
   const row = state.groups.find(r => r.id === draft.group);
+  const download = '<a class="button" href="/api/documents/' + d.id + '/original">원본 PDF 받기</a>';
   document.querySelector("#review").innerHTML =
     '<div class="review-top"><h2>' + esc(pathLabel(normalizedPath(d.current_path))) + '</h2></div>' +
     '<div class="review-columns"><section class="pdf-view" aria-label="PDF 미리보기">' +
-    '<div class="pdf-scroll"><img id="pdf-image" style="width:' + zoom + '%" src="/api/documents/' + d.id + '/page/' + pageNumber + '" alt="PDF 원문 ' + pageNumber + '쪽"></div>' +
+    (d.pages ? '<div class="pdf-scroll"><img id="pdf-image" style="width:' + zoom + '%" src="/api/documents/' + d.id + '/page/' + pageNumber + '" alt="PDF 원문 ' + pageNumber + '쪽"></div>' +
     '<p id="pdf-error" role="status"></p><div class="page-nav">' +
     button("page-prev","이전 쪽",false,pageNumber === 1 ? "disabled" : "") +
     '<span>' + pageNumber + ' / ' + d.pages + '쪽</span>' + button("page-next","다음 쪽",false,pageNumber >= d.pages ? "disabled" : "") +
-    '<label class="zoom-label">확대 <select id="pdf-zoom">' + [100,125,150,200].map(z => '<option value="' + z + '"' + (zoom === z ? ' selected' : '') + '>' + z + '%</option>').join('') + '</select></label></div></section>' +
+    '<label class="zoom-label">확대 <select id="pdf-zoom">' + [100,125,150,200].map(z => '<option value="' + z + '"' + (zoom === z ? ' selected' : '') + '>' + z + '%</option>').join('') + '</select></label></div>' :
+      empty("미리보기를 열 수 없습니다", esc(d.preview_problem))) +
+    '<div class="actions" id="original-access"' + (d.read_problem || !d.pages ? '' : ' hidden') + '>' + download + '</div></section>' +
     '<section class="inspection" aria-label="문서 정리" tabindex="0">' +
-    (d.error ? '<div class="info warning">' + esc(d.error) + '</div>' : '') +
+    (d.read_problem ? '<div class="info warning"><strong>인식 불가</strong><p>' + esc(d.read_problem) + '</p></div>' :
+      d.error ? '<div class="info warning">' + esc(d.error) + '</div>' : '') +
     (approved ? '<div class="info">저장 위치<br>' + esc(d.current_path) + '</div><p>관리 묶음: ' + esc(groupName(d.final_group)) + '</p><p class="muted">수정하려면 이동 기록에서 되돌린 뒤 다시 처리하세요.</p><a class="button" href="#history">이동 기록 열기</a>' :
     '<section class="workflow-stage"><h3>1. 저장 폴더 선택</h3>' +
     '<div class="info"><strong>폴더 추천</strong><p>' +
     esc(d.reason || '파일명에 등록된 코드가 있으면 추천합니다. 본문도 확인하려면 문자를 읽으세요.') +
     '</p><div class="actions">' +
     (d.suggestion_group ? button('use-suggestion','추천 폴더 선택') : '') +
-    button('read', d.status === 'reading' ? '문자 읽는 중…' : '앞 3쪽 문자 읽기', false, d.status === 'reading' ? 'disabled' : '') +
+    button('read', d.status === 'reading' ? '문자 읽는 중…' : '앞 3쪽 문자 읽기', false, d.status === 'reading' || !d.pages ? 'disabled' : '') +
     '</div>' + (d.suggestion_group ? '<p class="path">' +
       esc(pathLabel(state.groups.find(item => item.id === d.suggestion_group)?.folder || "")) + '</p>' : '') + '</div>' +
     field('저장 폴더','<select id="final-group">' + groupOptions(draft.group) + '</select>') +
@@ -279,11 +295,12 @@ async function review() {
     updateDestination();
     showLegacy();
   }
-  document.querySelector('#pdf-zoom').addEventListener('change',e => {
+  document.querySelector('#pdf-zoom')?.addEventListener('change',e => {
     zoom=Number(e.target.value); document.querySelector('#pdf-image').style.width=zoom+'%';
   });
-  document.querySelector('#pdf-image').addEventListener('error', () => {
+  document.querySelector('#pdf-image')?.addEventListener('error', () => {
     document.querySelector('#pdf-error').textContent='PDF 페이지를 열지 못했습니다. 파일 상태를 확인하세요.';
+    document.querySelector('#original-access').hidden = false;
   });
 }
 
