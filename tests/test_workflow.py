@@ -1,4 +1,5 @@
 from contextlib import closing
+from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
@@ -66,7 +67,7 @@ class WorkflowTests(unittest.TestCase):
         rule = {"code": "［A］ {02}（철근）", "folder": "output/품질/자재승인"}
         self.assertEqual(self.post(route, rule).status_code, 200)
         self.assertEqual(self.post(route, {"code": "[A]{02}(철근)", "folder": "../escape"}).status_code, 400)
-        self.assertEqual(self.post(route, {"code": "A", "folder": rule["folder"]}).status_code, 400)
+        self.assertEqual(self.post(route, {"code": "A [", "folder": rule["folder"]}).status_code, 400)
         path, doc = self.new_pdf("[A]{02}(철근) 검토.pdf")
         url = f"/api/documents/{doc['id']}"
         suggestion = self.client.get(url).json
@@ -79,6 +80,45 @@ class WorkflowTests(unittest.TestCase):
         moved = self.post(url + "/approve", {"group_id": group, "revision": 0})
         self.assertEqual(moved.status_code, 200, moved.json)
         self.assertTrue((self.root / rule["folder"] / path.name).is_file())
+
+    def test_company_table_preview_resolves_folders_and_bulk_save_is_atomic(self):
+        folder = self.root / "output" / "품질"
+        folder.mkdir()
+        for branch in ("공사1", "공사2"):
+            (self.root / "output" / branch / "안전").mkdir(parents=True)
+        table = "순번,분류 코드,분류명\n1,A-1,품질\n2,2,안전\n3,시공,output/회사/시공\n"
+        response = self.client.post("/api/classification-rule/preview",
+            data={"table": (BytesIO(table.encode("utf-8")), "회사.csv")}, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.json)
+        rows = response.json["rows"]
+        self.assertEqual([(row["code"], row["folder"]) for row in rows],
+                         [("A-1", "output/품질"), ("2", ""), ("시공", "output/회사/시공")])
+        self.assertEqual(self.client.get("/api/state").json["rules"], [])
+        self.assertEqual(self.post("/api/classification-rule/bulk", {"rows": rows}).status_code, 400)
+        self.assertEqual(self.client.get("/api/state").json["rules"], [])
+        rows[1]["folder"] = "output/공사1/안전"
+        self.assertEqual(self.post("/api/classification-rule/bulk", {"rows": rows}).status_code, 200)
+        rules = {row["code"]: row["group_id"] for row in self.client.get("/api/state").json["rules"]}
+        self.assertEqual(recognition.configured_suggestion("A-1 서류.pdf", "", rules)[0], rules["A-1"])
+        self.assertEqual(recognition.configured_suggestion("서류.pdf", "분류번호: 2", rules)[0], rules["2"])
+        self.assertIsNone(recognition.configured_suggestion("2. 안전 서류.pdf", "일반 숫자 2", rules))
+
+    def test_classification_pdf_preview_reads_local_native_text_and_image_ocr_rows(self):
+        with fitz.open() as pdf:
+            page = pdf.new_page()
+            page.insert_text((50, 80), "G08   Details")
+            page.insert_text((50, 120), "G09   Review")
+            body = pdf.tobytes()
+            image = page.get_pixmap().tobytes("png")
+        route = "/api/classification-rule/preview"
+        result = self.client.post(route, data={"table": (BytesIO(body), "table.pdf")}, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.json)
+        self.assertEqual([row["code"] for row in result.json["rows"]], ["G08", "G09"])
+        with patch("recognition.read_table_image", return_value="G08   output/시공/상세도") as ocr:
+            result = self.client.post(route, data={"table": (BytesIO(image), "table.png")}, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.json)
+        ocr.assert_called_once()
+        self.assertEqual(result.json["rows"][0]["folder"], "output/시공/상세도")
 
     def test_existing_folder_supplies_local_training_examples_without_moving_pdfs(self):
         texts = {

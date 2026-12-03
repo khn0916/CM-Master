@@ -75,9 +75,13 @@ def run():
                 page.wait_for_function("document.querySelector('#notice').textContent.includes('새 폴더')")
                 assert (root/"output"/"공문"/"시공사").is_dir()
                 assert (root/"output"/"시공"/"검측서").is_dir()
-                page.locator('#rule-form input[name="code"]').fill("[A]{02}(철근)")
-                page.locator('#rule-form input[name="folder"]').fill("output/시공/검측서")
-                page.get_by_role("button", name="코드 저장").click()
+                page.get_by_text("생성 전 0개", exact=False).wait_for()
+                page.locator('#classification-import-form input[type="file"]').set_input_files({
+                    "name": "회사.csv", "mimeType": "text/csv",
+                    "buffer": "분류코드,저장 폴더\n[A]{02}(철근),output/시공/검측서\n".encode("utf-8"),
+                })
+                page.get_by_role("button", name="분류표 읽기").click()
+                page.get_by_role("button", name="선택한 연결 저장").click()
                 page.get_by_role("button", name="연결 삭제").wait_for()
                 page.locator('nav a[data-tab="inbox"]').click()
                 page.get_by_role("button", name="추천 폴더 선택").click()

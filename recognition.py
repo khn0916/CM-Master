@@ -22,6 +22,8 @@ ALIASES = {
 }
 
 HIERARCHY = re.compile(r"\[([^\[\]{}()\r\n]{1,40})\][ \t]*\{([^\[\]{}()\r\n]{1,40})\}[ \t]*\(([^\[\]{}()\r\n]{1,40})\)")
+SIMPLE_CODE = re.compile(r"[가-힣A-Za-z0-9]+(?:[._-][가-힣A-Za-z0-9]+)*")
+CODE_LABEL = re.compile(r"^\s*(?:문서\s*)?(?:분류\s*코드|분류\s*번호)\s*:\s*(.+)$", re.MULTILINE)
 
 
 def hierarchy_code(match):
@@ -34,17 +36,35 @@ def normalize_hierarchy(value):
     return hierarchy_code(match) if match else ""
 
 
+def normalize_code(value):
+    value = unicodedata.normalize("NFKC", value).strip()
+    return normalize_hierarchy(value) or (value if len(value) <= 40 and SIMPLE_CODE.fullmatch(value) else "")
+
+
 def configured_suggestion(filename, text, rules):
-    """Use full codes only, with the filename code at the beginning."""
-    first = HIERARCHY.match(unicodedata.normalize("NFKC", filename).lstrip())
-    matches = list(HIERARCHY.finditer(unicodedata.normalize("NFKC", text)))
+    filename = unicodedata.normalize("NFKC", filename).lstrip()
+    text = unicodedata.normalize("NFKC", text)
+    first = HIERARCHY.match(filename)
+    matches = list(HIERARCHY.finditer(text))
     if first:
         matches.append(first)
     codes = {code for match in matches if (code := hierarchy_code(match))}
+    for label in CODE_LABEL.findall(text):
+        if code := normalize_code(label):
+            codes.add(code)
+    # A bare ordinal in an ordinary filename (e.g. "1. title") is ambiguous.
+    # Short codes can be wrapped or placed after an explicit classification label.
+    wrapped = re.match(r"^\[([^\[\]]+)\](?=\s|$)", Path(filename).stem)
+    if wrapped and (code := normalize_code(wrapped[1])) in rules:
+        codes.add(code)
+    elif tokens := Path(filename).stem.split(maxsplit=1):
+        code = tokens[0]
+        if code in rules and SIMPLE_CODE.fullmatch(code) and not code.isdecimal():
+            codes.add(code)
     if not codes:
         return None
     if len(codes) > 1:
-        return "", "서로 다른 계층 코드가 확인됐습니다. 저장 폴더를 직접 선택하세요."
+        return "", "서로 다른 분류코드가 확인됐습니다. 저장 폴더를 직접 선택하세요."
     code = codes.pop()
     if code not in rules:
         return "", code + " 코드가 등록되지 않았습니다. 저장 폴더를 직접 선택하세요."
@@ -53,6 +73,24 @@ def configured_suggestion(filename, text, rules):
 
 def normalized(text):
     return re.sub(r"[^가-힣a-z0-9]", "", text.casefold())
+
+
+def read_table_image(page, tesseract):
+    executable = tesseract or shutil.which("tesseract")
+    if not executable:
+        raise ValueError("이미지 분류표를 읽으려면 설정에 로컬 Tesseract와 한국어 언어 데이터를 지정하세요.")
+    with tempfile.TemporaryDirectory(prefix="cm-table-") as folder:
+        image = Path(folder) / "table.png"
+        scale = min(3, 3000 / max(page.rect.width, page.rect.height))
+        page.get_pixmap(matrix=fitz.Matrix(scale, scale)).save(image)
+        result = subprocess.run(
+            [executable, str(image), "stdout", "-l", "kor+eng", "--psm", "6",
+             "-c", "preserve_interword_spaces=1"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+    if result.returncode:
+        raise ValueError("분류표 문자 인식에 실패했습니다. Tesseract와 kor·eng 언어 데이터를 확인하세요.")
+    return result.stdout
 
 
 def read_text(path, tesseract=""):

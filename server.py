@@ -1,6 +1,7 @@
 """Run CM Master locally: python server.py."""
 import argparse
 import json
+import os
 from pathlib import Path
 import threading
 import webbrowser
@@ -23,6 +24,9 @@ def main():
     # Keep runtime settings alongside this project instead of another project's saved path.
     config_path = Path(root).expanduser().resolve() / ".cm-master" / "server-settings.json"
     config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    language_data = BASE / "runtime" / "tessdata"
+    if language_data.is_dir():
+        os.environ.setdefault("TESSDATA_PREFIX", str(language_data))
     app = create_app(root, config.get("tesseract", ""), config_path)
     folders = storage.create_classification_folders(app.config["WORKSPACE"])
     if folders["errors"]:

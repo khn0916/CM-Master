@@ -28,7 +28,9 @@ function toast(text, error = false) {
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => node.className = "", 6500);
 }
 async function api(path, data) {
-  const options = data === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":token},body:JSON.stringify(data)};
+  const options = data instanceof FormData
+    ? {method:"POST", headers:{"X-CSRF-Token":token}, body:data}
+    : data === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":token},body:JSON.stringify(data)};
   const response = await fetch(path, options);
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "처리하지 못했습니다.");
@@ -295,16 +297,23 @@ async function folders() {
   const [result, plan] = await Promise.all([api("/api/folders?path=" + encodeURIComponent(path)),api("/api/folder-plan")]);
   if (path !== folderPath || tab() !== "folders") return;
   main.innerHTML = header("작업 폴더","기존 분류 규칙대로 폴더를 만들고 저장 위치를 관리합니다.",button("create-folders","분류 폴더 모두 만들기",true)) +
-    panel("현장 분류코드", '<p class="muted">기본 형태는 [대분류]{중분류}(소분류)입니다. 한글, 문자 또는 숫자를 각 칸에 넣을 수 있습니다. 같은 코드를 다시 저장하면 연결할 폴더가 바뀝니다.</p>' +
+    panel("현장 분류코드", '<p class="muted">[대분류]{중분류}(소분류) 또는 회사에서 쓰는 코드(예: 품질, A-1-2, 1)를 등록하세요. 같은 코드를 다시 저장하면 연결할 폴더가 바뀝니다.</p>' +
       '<form id="rule-form">' +
       field("분류코드", '<input name="code" placeholder="[A]{02}(철근)" required>') +
-      field("저장 폴더", '<input name="folder" placeholder="output/품질/자재승인" required>') +
+      field("저장 폴더", '<input name="folder" list="known-folders" placeholder="output/품질/자재승인" required>') +
       '<button class="primary">코드 저장</button></form>' +
       (state.rules.length ? '<div class="rows">' + state.rules.map(rule => {
         const group = state.groups.find(item => item.id === rule.group_id);
         return '<div class="folder-row"><span>' + esc(rule.code) + '<br>' + esc(pathLabel(group?.folder || "")) + '</span>' +
           button("remove-rule", "연결 삭제", false, 'data-code="' + esc(rule.code) + '"') + '</div>';
       }).join("") + '</div>' : '')) +
+    panel("회사 분류표 불러오기",
+      '<p class="muted">코드와 폴더가 들어 있는 PDF, 이미지 또는 표 파일을 이 PC에서 읽습니다. 인식한 연결을 확인한 뒤 선택하여 저장하세요.</p>' +
+      '<form id="classification-import-form">' +
+      field("분류표 파일", '<input type="file" name="table" accept=".pdf,.png,.jpg,.jpeg,.xlsx,.docx,.hwpx,.csv,.tsv,.txt" required>') +
+      '<button class="primary">분류표 읽기</button></form><div id="classification-preview" aria-live="polite"></div>' +
+      '<datalist id="known-folders">' + [...new Set([...plan.existing, ...state.groups.map(group => group.folder)])]
+        .map(folder => '<option value="' + esc(folder) + '"></option>').join("") + '</datalist>') +
     panel("분류 폴더 구성",'<p class="muted">설정된 ' + plan.folders.length + '개 관리 묶음 · 생성 전 ' + plan.folders.filter(r => !r.exists).length + '개. 기존 폴더와 파일은 유지합니다.</p><details><summary>전체 폴더 규칙 보기</summary><div class="folder-plan">' + plan.folders.map(r => '<div><strong>' + esc(r.name) + '</strong><span>' + esc(r.folder) + '</span><small>' + (r.exists ? '준비됨' : '생성 전') + '</small></div>').join('') + '</div></details>') +
     panel("폴더 탐색",'<div class="actions">' + button("folder-root","작업 폴더 처음") + (folderPath ? button("folder-up","상위 폴더") : "") +
       '</div><p class="path">' + esc(result.path || state.workspace) + '</p><div class="rows">' + (result.entries.map(entry =>
@@ -315,6 +324,17 @@ async function folders() {
       field("관리 묶음",'<select name="group_id" required>' + groupOptions("") + '</select>') +
       field("output 안의 상대 경로 (output/으로 시작)",input("folder","","예: output/안전관리/정기교육")) +
       field("보관 BOX",input("box")) + field("관리자",input("manager")) + '<button class="primary">폴더 지정</button></form>');
+}
+function showClassificationPreview(target, result) {
+  target.innerHTML = result.notices.map(notice => '<p class="muted">' + esc(notice) + '</p>').join("") +
+    (result.rows.length ? '<form id="classification-preview-form"><p>사용할 행을 선택하세요. 폴더가 비어 있으면 직접 지정할 수 있습니다.</p>' +
+      result.rows.map(row => '<fieldset class="rule-candidate"><legend>' + esc(row.evidence) + '</legend>' +
+        '<label><input type="checkbox" name="include"' + (row.code && row.folder && !row.existing ? ' checked' : '') + '> 이 연결 저장</label>' +
+        (row.existing ? '<p class="muted">현재 연결: ' + esc(pathLabel(row.existing)) + '</p>' : '') +
+        field("코드", input("code", row.code)) +
+        field("저장 폴더", '<input name="folder" list="known-folders" value="' + esc(row.folder) + '" placeholder="output/회사 폴더">') +
+        '</fieldset>').join("") + '<button class="primary">선택한 연결 저장</button></form>' :
+      '<p>코드와 폴더 후보를 찾지 못했습니다. 코드가 있는 첫 열과 폴더가 있는 다음 열을 확인하거나 직접 입력하세요.</p>');
 }
 function learning() {
   const docs = state.documents.filter(d => d.status === "approved");
@@ -444,6 +464,29 @@ main.addEventListener("submit", async e => {
   try {
     if (form.id === "folder-form") await api("/api/group-folder",values);
     if (form.id === "rule-form") await api("/api/classification-rule",values);
+    if (form.id === "classification-import-form") {
+      const preview = document.querySelector("#classification-preview");
+      const submit = form.querySelector("button");
+      submit.disabled = true;
+      preview.textContent = "이 PC에서 분류표를 읽는 중입니다…";
+      try {
+        showClassificationPreview(preview, await api("/api/classification-rule/preview", new FormData(form)));
+      } catch (error) {
+        preview.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+      return;
+    }
+    if (form.id === "classification-preview-form") {
+      const rows = [...form.querySelectorAll(".rule-candidate")]
+        .filter(row => row.querySelector('[name="include"]').checked)
+        .map(row => ({code:row.querySelector('[name="code"]').value, folder:row.querySelector('[name="folder"]').value}));
+      if (!rows.length || rows.some(row => !row.code.trim() || !row.folder.trim())) {
+        throw new Error("저장하려는 연결을 선택하고 코드와 폴더를 입력하세요.");
+      }
+      await api("/api/classification-rule/bulk", {rows});
+    }
     if (form.id === "training-folder-form") {
       const submit = form.querySelector("button");
       submit.disabled = true;

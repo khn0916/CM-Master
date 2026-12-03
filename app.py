@@ -7,12 +7,15 @@ import secrets
 import shutil
 from subprocess import TimeoutExpired
 import tempfile
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
 import fitz
 from flask import Flask, g, jsonify, render_template, request, send_file, session
 
 import recognition
 import storage
+import classification_import
 
 BASE = Path(__file__).resolve().parent
 EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
@@ -256,29 +259,89 @@ def create_app(root, tesseract="", config_path=None):
     @app.get("/api/folder-plan")
     def folder_plan():
         with storage.connection(g.root) as db:
-            return jsonify(folders=storage.folder_plan(g.root, db))
+            return jsonify(folders=storage.folder_plan(g.root, db),
+                           existing=sorted(existing_output_folders(g.root)))
+
+    def existing_output_folders(root):
+        folders = set()
+        output = storage.inside(root, "output")
+        for directory, names, _ in os.walk(output):
+            parent = Path(directory)
+            names[:] = [name for name in names if (parent / name).resolve() == parent / name]
+            folders.update((parent / name).relative_to(root).as_posix() for name in names)
+        return folders
+
+    def save_classification_rules(rows):
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
+            raise ValueError("저장할 코드 연결을 1~200개 지정하세요.")
+        with storage.LOCK, storage.connection(g.root) as db, db:
+            groups = {}
+            for group in db.execute("SELECT id,folder FROM management_groups ORDER BY id"):
+                groups.setdefault(Path(group["folder"]), group["id"])
+            seen = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError("코드와 저장 폴더를 확인하세요.")
+                code = recognition.normalize_code(str(row.get("code", "")))
+                if not code or code in seen:
+                    raise ValueError("올바른 분류코드를 중복 없이 입력하세요. 예: [A]{02}(철근), A-1-2, 품질, 1")
+                seen.add(code)
+                folder = storage.output_path(g.root, str(row.get("folder", "")).strip())
+                if folder.exists() and not folder.is_dir():
+                    raise ValueError("파일과 이름이 같은 저장 폴더는 지정할 수 없습니다.")
+                relative = folder.relative_to(g.root)
+                group_id = groups.get(relative)
+                if group_id is None:
+                    group_id = "custom:" + secrets.token_hex(12)
+                    db.execute("INSERT INTO management_groups(id,name,folder) VALUES(?,?,?)",
+                               (group_id, folder.name, relative.as_posix()))
+                    groups[relative] = group_id
+                db.execute("""INSERT INTO classification_rules(code,group_id) VALUES(?,?)
+                              ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id""", (code, group_id))
 
     @app.post("/api/classification-rule")
     def classification_rule():
         data = request.get_json()
-        code = recognition.normalize_hierarchy(str(data.get("code", "")))
-        if not code:
-            raise ValueError("[대분류]{중분류}(소분류) 형식으로 입력하세요. 각 항목은 1~40자입니다.")
-        with storage.LOCK, storage.connection(g.root) as db, db:
-            if data.get("remove") is True:
+        if data.get("remove") is True:
+            code = recognition.normalize_code(str(data.get("code", "")))
+            with storage.LOCK, storage.connection(g.root) as db, db:
                 db.execute("DELETE FROM classification_rules WHERE code=?", (code,))
-                return jsonify(ok=True)
-            folder = storage.output_path(g.root, str(data.get("folder", "")).strip())
-            relative = folder.relative_to(g.root)
-            group_id = next((r["id"] for r in db.execute("SELECT id,folder FROM management_groups ORDER BY id")
-                             if Path(r["folder"]) == relative), None)
-            if group_id is None:
-                group_id = "custom:" + secrets.token_hex(12)
-                db.execute("INSERT INTO management_groups(id,name,folder) VALUES(?,?,?)",
-                           (group_id, folder.name, relative.as_posix()))
-            db.execute("""INSERT INTO classification_rules(code,group_id) VALUES(?,?)
-                          ON CONFLICT(code) DO UPDATE SET group_id=excluded.group_id""", (code, group_id))
+        else:
+            save_classification_rules([data])
         return jsonify(ok=True)
+
+    @app.post("/api/classification-rule/bulk")
+    def save_imported_rules():
+        save_classification_rules(request.get_json().get("rows"))
+        return jsonify(ok=True)
+
+    @app.post("/api/classification-rule/preview")
+    def preview_classification_table():
+        upload = request.files.get("table")
+        if not upload or not upload.filename:
+            raise ValueError("회사 분류표 파일을 선택하세요.")
+        with tempfile.TemporaryDirectory(prefix="cm-classification-") as folder:
+            local = Path(folder) / ("table" + Path(upload.filename).suffix.lower())
+            upload.save(local)
+            try:
+                rows, notices = classification_import.file_rows(local, app.config["TESSERACT"])
+            except TimeoutExpired:
+                raise ValueError("이미지 판독 시간이 초과됐습니다. 분류표를 나눠서 다시 읽으세요.") from None
+            except (BadZipFile, ParseError, KeyError, IndexError, RuntimeError) as error:
+                raise ValueError("분류표를 읽을 수 없습니다. 파일 형식과 내용을 확인하세요.") from error
+        folders = existing_output_folders(g.root)
+        with storage.connection(g.root) as db:
+            existing = dict(db.execute("""SELECT r.code,g.folder FROM classification_rules r
+                                            JOIN management_groups g ON g.id=r.group_id""").fetchall())
+            for row in db.execute("SELECT folder FROM management_groups"):
+                try:
+                    folders.add(storage.output_path(g.root, row["folder"]).relative_to(g.root).as_posix())
+                except ValueError:
+                    continue
+        candidates = classification_import.candidates(rows, folders)
+        for candidate in candidates:
+            candidate["existing"] = existing.get(candidate["code"], "")
+        return jsonify(rows=candidates, notices=notices)
 
     @app.post("/api/folders/create")
     def create_folders():
