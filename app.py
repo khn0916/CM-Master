@@ -148,7 +148,11 @@ def create_app(root, tesseract="", config_path=None):
     def set_output_base():
         path = str(request.get_json().get("path", "")).strip()
         with storage.LOCK, storage.connection(g.root) as db, db:
-            return jsonify(path=str(storage.set_output_base(g.root, db, path)))
+            destination = storage.set_output_base(g.root, db, path)
+            folders = storage.prepare_classification_folders(g.root, db)
+            if folders["errors"]:
+                raise ValueError("저장 위치를 적용하지 못했습니다. " + folders["errors"][0])
+            return jsonify(path=str(destination), created=len(folders["created"]))
 
     @app.post("/api/scan-source/pick", defaults={"kind": "scan"})
     @app.post("/api/output-base/pick", defaults={"kind": "output"})

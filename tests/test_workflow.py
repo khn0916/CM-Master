@@ -99,10 +99,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(Path(self.client.get("/api/state").json["scan_source"]), self.root / "input")
 
     def test_separate_output_base_applies_only_to_future_moves_and_preserves_undo(self):
-        destination = Path(self.temp.name) / "분류완료"
+        destination = Path(self.temp.name) / "2026"
         destination.mkdir()
+        blocked = Path(self.temp.name) / "준비안됨"
+        blocked.mkdir()
+        (blocked / "시공").write_text("기존 파일", encoding="utf-8")
+        self.assertEqual(self.post("/api/output-base", {"path": str(blocked)}).status_code, 400)
+        self.assertEqual(Path(self.client.get("/api/state").json["output_base"]), self.root / "output")
+        self.assertFalse((blocked / "공문").exists())
         self.assertEqual(self.post("/api/output-base", {"path": str(self.root / "input")}).status_code, 400)
-        self.assertEqual(self.post("/api/output-base", {"path": str(destination)}).status_code, 200)
+        response = self.post("/api/output-base", {"path": str(destination)})
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertGreater(response.json["created"], 0)
+        for relative in ("공문/시공사", "시공/검측서", "분류문서/A/A-2-1 출근부"):
+            self.assertTrue((destination / relative).is_dir(), relative)
+        self.assertEqual(self.post("/api/output-base", {"path": str(destination)}).json["created"], 0)
         self.assertEqual(Path(create_app(self.root).test_client().get("/api/state").json["output_base"]), destination)
         source, doc = self.new_pdf("저장경로.pdf")
         url = f"/api/documents/{doc['id']}"

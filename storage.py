@@ -349,26 +349,35 @@ def pdf_filename(value):
 
 def folder_plan(root, db):
     result = []
+    base = output_base(root, db)
     for row in db.execute("SELECT * FROM management_groups ORDER BY name"):
         path = output_path(root, row["folder"], db)
-        if path.exists() and not path.is_dir():
-            raise ValueError("분류 경로에 파일이 있습니다: " + row["folder"])
+        for part in (path, *path.parents):
+            if part == base:
+                break
+            if part.exists() and not part.is_dir():
+                raise ValueError("분류 폴더를 만들 위치에 파일이 있습니다: " + str(part))
         result.append(dict(id=row["id"], name=row["name"], folder=row["folder"], exists=path.is_dir()))
     return result
 
 
+def prepare_classification_folders(root, db):
+    plan = folder_plan(root, db)
+    created, errors = [], []
+    for relative in dict.fromkeys(row["folder"] for row in plan):
+        try:
+            path = output_path(root, relative, db)
+            if not path.is_dir():
+                path.mkdir(parents=True, exist_ok=True)
+                created.append(relative)
+        except OSError:
+            errors.append("폴더를 만들지 못했습니다: " + relative)
+    return dict(created=created, existing=sum(row["exists"] for row in plan), errors=errors)
+
+
 def create_classification_folders(root):
     with LOCK, connection(root) as db:
-        plan = folder_plan(root, db)  # Validate all configured paths first.
-        created, errors = [], []
-        for row in plan:
-            try:
-                output_path(root, row["folder"], db).mkdir(parents=True, exist_ok=True)
-                if not row["exists"]:
-                    created.append(row["folder"])
-            except OSError:
-                errors.append("폴더를 만들지 못했습니다: " + row["folder"])
-        return dict(created=created, existing=sum(row["exists"] for row in plan), errors=errors)
+        return prepare_classification_folders(root, db)
 
 
 def transfer(root, document_id, code, revision, undo_id=None, group_id=None, filename=None, *, automatic_read=False):

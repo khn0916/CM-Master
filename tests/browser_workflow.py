@@ -136,6 +136,8 @@ def run():
                 page.get_by_label("분류한 PDF를 저장할 폴더").fill(str(output_folder))
                 page.get_by_role("button", name="저장 위치 적용").click()
                 page.wait_for_function("document.querySelector('#notice').textContent.includes('저장 위치를 적용했습니다')")
+                assert (output_folder / "공문" / "시공사").is_dir()
+                assert (output_folder / "분류문서" / "A" / "A-2-1 출근부").is_dir()
                 page.get_by_label("스캔 PDF가 저장되는 폴더").fill(str(scanner_folder))
                 page.get_by_role("button", name="수신 폴더 저장").click()
                 page.wait_for_function("document.querySelector('#notice').textContent.includes('저장했습니다')")

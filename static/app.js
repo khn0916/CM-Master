@@ -414,7 +414,7 @@ function settings() {
       '<button class="primary">수신 폴더 저장</button></div></form>') +
     panel("분류한 PDF 저장 위치", '<form id="output-base-form">' +
       field("분류한 PDF를 저장할 폴더", input("path", state.output_base, "비워 두면 기본 output 폴더를 사용합니다.")) +
-      '<p class="muted">선택한 폴더 아래에 기존 분류 구조대로 저장합니다. 기본 output으로 돌아가려면 경로를 비우고 저장하세요.</p>' +
+      '<p class="muted">적용하면 선택한 폴더 아래에 공문, 시공, 분류문서 등 현재 분류 규칙에 필요한 폴더를 만듭니다. 기본 output으로 돌아가려면 경로를 비우고 저장하세요.</p>' +
       '<div class="actions">' + button("pick-output-base", "폴더 찾아보기", false, 'type="button"') +
       '<button class="primary">저장 위치 적용</button></div></form>') +
     panel("작업 환경",'<form id="workspace-form">' + field("작업 폴더 전체 경로",input("path",state.workspace)) +
@@ -539,9 +539,10 @@ main.addEventListener("submit", async e => {
   const form = e.target, values = Object.fromEntries(new FormData(form));
   try {
     if (form.id === "output-base-form") {
-      await api("/api/output-base", values);
+      const result = await api("/api/output-base", values);
       folderPath = "";
-      toast("저장 위치를 적용했습니다.");
+      toast(result.created ? "저장 위치를 적용했습니다. 새 분류 폴더 " + result.created + "개를 만들었습니다." :
+        "저장 위치를 적용했습니다. 분류 폴더가 준비되어 있습니다.");
       await refresh();
       return;
     }
