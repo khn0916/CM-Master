@@ -406,7 +406,7 @@ function learning() {
       '<p class="muted">아직 학습한 모델이 없습니다. 현재 추천은 문서명 일치 기준입니다.</p>');
 }
 function settings() {
-  main.innerHTML = header("설정","문서를 받을 곳과 저장할 곳을 지정합니다.") + '<div class="simple-grid"><div>' +
+  main.innerHTML = header("설정","문서를 받을 곳과 저장할 곳을 지정합니다.") + '<div class="simple-grid settings-grid"><div>' +
     panel("스캔 PDF 수신 폴더", '<form id="scan-source-form">' +
       field("스캔 PDF가 저장되는 폴더", input("path", state.scan_source, "비워 두면 기본 input 폴더를 사용합니다.")) +
       '<p class="muted">복합기가 저장하는 폴더를 선택하세요. 기본 input 폴더로 돌아가려면 경로를 비우고 저장하세요.</p>' +
@@ -416,7 +416,7 @@ function settings() {
       field("분류한 PDF를 저장할 폴더", input("path", state.output_base, "비워 두면 기본 output 폴더를 사용합니다.")) +
       '<p class="muted">적용하면 선택한 폴더 아래에 공문, 시공, 분류문서 등 현재 분류 규칙에 필요한 폴더를 만듭니다. 기본 output으로 돌아가려면 경로를 비우고 저장하세요.</p>' +
       '<div class="actions">' + button("pick-output-base", "폴더 찾아보기", false, 'type="button"') +
-      '<button class="primary">저장 위치 적용</button></div></form>') +
+      '<button class="primary">저장 위치 적용</button></div></form>') + '</div>' +
     panel("작업 환경",'<form id="workspace-form">' + field("작업 폴더 전체 경로",input("path",state.workspace)) +
       '<p class="muted">기본 수신 폴더(input), 분류 결과(output), 이동 기록을 보관할 위치입니다.</p>' +
       field("Tesseract 실행 파일 경로",input("tesseract",state.tesseract)) +
@@ -424,7 +424,10 @@ function settings() {
       field("시공사 회사명 (쉼표로 구분)",input("contractor_aliases",state.aliases.contractor_aliases || "")) +
       '<p class="muted">공문의 수신·발신란과 대조합니다. 두 상대방이 함께 판독되면 직접 선택합니다.</p>' +
       '<p class="muted">이미지 스캔은 Tesseract와 kor·eng 언어 데이터가 필요합니다. 문자 인식은 이 PC에서 실행됩니다.</p><button class="primary">작업 환경 저장</button></form>') +
-    '</div>' + panel("문서정보 백업",'<p>인식한 문자, 승인한 분류, 이동 기록, 학습 자료와 모델 버전 정보를 저장합니다.</p><p class="muted">PDF 원본은 작업 폴더 전체를 별도로 백업하세요.</p><a class="button" href="/api/backup">문서정보 백업 받기</a>') + '</div>';
+    '</div><section class="settings-backup" aria-labelledby="settings-backup-title">' +
+    '<div><h2 id="settings-backup-title">문서정보 백업</h2>' +
+    '<p class="muted">분류·이동 기록과 학습 자료를 백업합니다. PDF 원본은 별도로 백업하세요.</p></div>' +
+    '<a class="button" href="/api/backup">문서정보 백업 받기</a></section>';
 }
 main.addEventListener("click", async e => {
   const control = e.target.closest("[data-action]");

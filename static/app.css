@@ -65,6 +65,11 @@ main{padding:26px;min-width:0;max-width:1800px;width:100%;margin:0 auto}h1{font-
 }
 
 /* Top navigation and scrollable document review */
+.settings-grid { align-items: start; }
+.settings-backup { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border-top: 1px solid var(--line); padding: 12px 4px 4px; }
+.settings-backup h2 { font-size: .88rem; margin: 0 0 3px; }
+.settings-backup p { font-size: .78rem; margin: 0; }
+.settings-backup .button { font-size: .8rem; min-height: 34px; padding: 5px 10px; }
 .rule-candidate { min-width: 0; margin: 12px 0; border: 1px solid var(--line); border-radius: 7px; }
 .rule-candidate legend { overflow-wrap: anywhere; }
 .rule-candidate input[type="checkbox"] { width: auto; margin: 0 6px 10px 0; }
