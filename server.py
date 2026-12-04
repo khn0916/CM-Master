@@ -27,13 +27,7 @@ def main():
     language_data = BASE / "runtime" / "tessdata"
     if language_data.is_dir():
         os.environ.setdefault("TESSDATA_PREFIX", str(language_data))
-    app = create_app(root, config.get("tesseract", ""), config_path)
-    try:
-        folders = storage.create_classification_folders(app.config["WORKSPACE"])
-        if folders["errors"]:
-            print("\n".join(folders["errors"]), flush=True)
-    except (ValueError, OSError) as error:
-        print("저장 폴더 확인 필요: " + str(error), flush=True)
+    app = create_app(root, config.get("tesseract", ""), config_path, simple=True)
     address = "http://127.0.0.1:" + str(args.port)
     print("CM Master 웹 서버", flush=True)
     print("접속 주소: " + address, flush=True)

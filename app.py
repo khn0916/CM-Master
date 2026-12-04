@@ -57,7 +57,7 @@ def read_snapshot(source, file_digest, ocr, *, full_document=False):
     return text, notices
 
 
-def create_app(root, tesseract="", config_path=None):
+def create_app(root, tesseract="", config_path=None, *, simple=False):
     app = Flask(__name__)
     app.secret_key = secrets.token_hex(32)
     app.config.update(WORKSPACE=storage.initialize(root, BASE / "reference" / "catalog.csv", reset_reads=True),
@@ -70,6 +70,12 @@ def create_app(root, tesseract="", config_path=None):
         if request.host.split(":")[0] not in ("127.0.0.1", "localhost"):
             return jsonify(error="이 PC의 주소로 접속하세요."), 403
         g.root = app.config["WORKSPACE"]
+        if simple and request.method == "POST" and not (
+            request.path.startswith("/api/simple/") or request.path == "/api/scan"
+            or (request.path.startswith("/api/history/") and request.path.endswith("/undo"))
+            or request.path == "/api/recover"
+        ):
+            return jsonify(error="단계별 작업 화면에서 실행하세요. input/output 위치는 고정입니다."), 400
         if request.method == "POST":
             if not session.get("token") or request.headers.get("X-CSRF-Token") != session["token"]:
                 return jsonify(error="화면을 새로고침한 후 다시 실행하세요."), 403
@@ -87,7 +93,7 @@ def create_app(root, tesseract="", config_path=None):
     @app.get("/")
     def home():
         session.setdefault("token", secrets.token_hex(32))
-        return render_template("index.html", token=session["token"])
+        return render_template("simple.html" if simple else "index.html", token=session["token"])
 
     @app.get("/api/state")
     def state():
@@ -550,4 +556,7 @@ def create_app(root, tesseract="", config_path=None):
         return send_file(temporary, as_attachment=True, download_name="CM-Master-문서정보-백업.sqlite3",
                          mimetype="application/octet-stream")
 
+    if simple:
+        from simple_workflow import register
+        register(app)
     return app

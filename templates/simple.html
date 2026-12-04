@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="csrf-token" content="{{ token }}">
+  <title>현장 문서 정리</title>
+  <link rel="stylesheet" href="/static/simple.css">
+  <script src="/static/simple.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#workspace-main">본문으로 이동</a>
+  <header class="app-header">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">문</span><div><h1>현장 문서 정리</h1><p>한 번에 한 문서씩, 확인하고 정리하세요.</p></div></div>
+    <div class="header-actions"><button id="history-open">이동 기록 · 되돌리기</button><button id="setup-open" class="primary">＋ 새 거래처 작업</button></div>
+  </header>
+  <div class="workbar">
+    <label for="run-select">현재 작업</label><select id="run-select"><option value="">거래처 작업을 만들어 주세요</option></select>
+    <button id="edit-template">분류표 복사해서 새 작업</button>
+    <span class="local-badge">내 PC · 로컬 실행</span>
+  </div>
+  <main id="workspace-main" class="workspace" tabindex="-1">
+    <aside class="folder-pane" aria-label="작업 폴더 구조">
+      <div class="pane-heading"><h2>작업 폴더</h2><button id="refresh" aria-label="파일 목록 새로고침">새로고침</button></div>
+      <p class="folder-hint">input에 PDF를 넣고<br>새로고침을 누르세요.</p>
+      <div id="folder-tree"></div>
+      <div class="workspace-path"><span>작업 위치</span><p id="workspace-path"></p><small>input / output 위치는 고정입니다.</small></div>
+    </aside>
+    <section class="preview-pane" aria-label="PDF 미리보기">
+      <div class="pane-heading"><div><span class="eyebrow">원문 확인</span><h2 id="document-name">PDF 미리보기</h2></div><span id="queue-count" class="count"></span></div>
+      <div id="pdf-body" class="pdf-body"><div class="empty"><span class="empty-icon">PDF</span><h3>문서를 선택해 주세요</h3><p>왼쪽 input에서 PDF를 선택하면<br>여기에서 내용을 확인할 수 있습니다.</p></div></div>
+      <div class="pdf-toolbar"><button id="page-prev" disabled>이전 쪽</button><span id="page-label">— / — 쪽</span><button id="page-next" disabled>다음 쪽</button><label>확대 <select id="zoom"><option value="100">맞춤</option><option value="125">125%</option><option value="150">150%</option><option value="200">200%</option></select></label><a id="original-link" hidden>PDF 받기</a></div>
+    </section>
+    <section class="filing-pane" aria-label="문서 분류와 파일 이름">
+      <div class="pane-heading"><h2>문서 정리</h2><span class="eyebrow">확인 → 분류 → 저장</span></div>
+      <div class="filing-scroll">
+        <section class="step"><h3><span class="step-number">1</span>분류를 선택하세요</h3><p id="classification-help">거래처별 분류표에서 한 행을 선택하세요.</p>
+          <label class="search-label" for="classification-search">분류 찾기</label><input id="classification-search" type="search" placeholder="분류 이름으로 검색">
+          <div id="classification-table" class="classification-table"></div>
+        </section>
+        <section class="step"><h3><span class="step-number">2</span>파일 이름을 정하세요</h3><label for="filename">저장할 이름</label><div class="filename-wrap"><input id="filename" autocomplete="off" placeholder="예: 12월 1주차 검측 요청서" disabled><span>.pdf</span></div><p class="hint">확장자는 자동으로 붙습니다. 같은 이름은 번호를 붙여 보존합니다.</p></section>
+        <section class="step destination-step"><h3><span class="step-number">3</span>저장 위치를 확인하세요</h3><div id="destination" class="destination">문서와 분류를 선택하면 저장 위치가 표시됩니다.</div><p class="hint">확인한 문서는 input에서 output으로 이동합니다.<br>이동 기록에서 원래 위치와 이름으로 되돌릴 수 있습니다.</p></section>
+      </div>
+      <div class="save-bar"><span id="save-status">작업 준비 중</span><button id="file-save" class="primary" disabled>저장하고 다음 문서 →</button></div>
+    </section>
+  </main>
+  <dialog id="setup-dialog" aria-labelledby="setup-title">
+    <div class="dialog-heading"><div><span class="eyebrow">거래처별 분류표</span><h2 id="setup-title">새 거래처 작업 만들기</h2></div><button data-close="setup-dialog" aria-label="분류표 창 닫기">닫기 ✕</button></div>
+    <div class="setup-fields"><label for="client-name">거래처 이름<input id="client-name" placeholder="예: 한빛건설" maxlength="70" autocomplete="off"></label><label for="template-source">기존 output 폴더에서 가져오기<select id="template-source"><option value="">직접 입력</option></select></label></div>
+    <div class="sheet-heading"><div><h3>대분류 · 중분류 · 소분류</h3><p>한 행이 하나의 저장 폴더입니다. 엑셀의 3개 열을 복사해 첫 칸에 붙여넣을 수 있습니다.</p></div><button id="add-row">＋ 행 추가</button></div>
+    <div class="sheet-scroll"><table class="sheet"><thead><tr class="column-letters"><th></th><th>A</th><th>B</th><th>C</th><th></th></tr><tr><th>행</th><th>대분류 <span>필수</span></th><th>중분류</th><th>소분류</th><th>삭제</th></tr></thead><tbody id="sheet-body"></tbody></table></div>
+    <p class="hint">대분류만 입력해도 됩니다. 소분류를 쓰려면 중분류도 입력하세요. 최대 500행입니다.</p>
+    <div class="setup-preview"><strong>만들어질 폴더</strong><p id="run-preview">output / 거래처명_날짜_시간 / 대분류 / 중분류 / 소분류</p></div>
+    <p id="setup-error" class="inline-error" role="alert"></p>
+    <div class="dialog-footer"><span>이전 작업의 분류표는 새 작업에서도 가져와 쓸 수 있습니다.</span><button id="create-run" class="primary">폴더 만들고 작업 시작 →</button></div>
+  </dialog>
+  <dialog id="history-dialog" aria-labelledby="history-title"><div class="dialog-heading"><div><span class="eyebrow">실제 파일 이동 내역</span><h2 id="history-title">이동 기록 · 되돌리기</h2></div><button data-close="history-dialog">닫기 ✕</button></div><p class="hint">문서별 마지막 이동을 되돌립니다. 코드의 Git 커밋과 파일 이동 기록은 별도로 관리됩니다.</p><div id="history-list"></div><p id="history-error" class="inline-error" role="alert"></p><button id="recover">중단된 이동의 원본 정리 다시 시도</button></dialog>
+  <div id="notice" role="status" aria-live="polite"></div>
+</body>
+</html>

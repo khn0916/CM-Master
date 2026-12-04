@@ -22,3 +22,5 @@ output/
 *.spec
 build/
 dist/
+artifacts/
+demo-work/
